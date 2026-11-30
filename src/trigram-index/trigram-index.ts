@@ -20,6 +20,7 @@
 
 import type { LocalDataStore } from '@mnaoumov/obsidian-lib/data-stores/local-data-store';
 
+import { yieldToEventLoop } from '@mnaoumov/typescript-lib/event-loop-turn';
 import { noopAsync } from '@mnaoumov/typescript-lib/function';
 import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
 
@@ -125,6 +126,15 @@ export interface TrigramIndexConstructorParams {
    */
   readonly segmentSize?: number;
   /**
+   * How long a build or rebuild works before it gives the event loop a turn, in milliseconds.
+   *
+   * Reads `cachedRead` answers from memory resolve at once, so without a turn the reads and the trigram collection of
+   * a whole segment run as one chain of microtasks, and the window stops answering for that long.
+   *
+   * @default 16
+   */
+  readonly sliceMilliseconds?: number;
+  /**
    * How many file ids, summed over its posting records, one transaction writes at most. Long lists make a
    * batch of {@link writeBatchSize} records large, so this bounds the bytes a write holds as well.
    *
@@ -178,6 +188,8 @@ const DEFAULT_MIN_COMMON_FILES = 1024;
 const DEFAULT_POSTING_CACHE_IDS = 2_097_152;
 const DEFAULT_READ_CONCURRENCY = 4;
 const DEFAULT_SEGMENT_SIZE = 8192;
+// One frame at 60 Hz.
+const DEFAULT_SLICE_MILLISECONDS = 16;
 const DEFAULT_WRITE_BATCH_IDS = 262_144;
 const DEFAULT_WRITE_BATCH_SIZE = 1024;
 const FILE_KEY_PREFIX = 'f:';
@@ -216,10 +228,11 @@ export class TrigramIndex {
   private readonly readConcurrency: number;
   private readonly segmentSize: number;
   private readonly segmentTrigrams: (Float64Array | null)[] = [];
+  private readonly sliceMilliseconds: number;
+  private sliceStart = 0;
   private tail: Promise<unknown> = noopAsync();
   private readonly writeBatchIds: number;
   private readonly writeBatchSize: number;
-
   /**
    * Creates an index over two stores; call {@link load} before anything else.
    *
@@ -236,6 +249,7 @@ export class TrigramIndex {
     this.postingCache = new PostingCache({ maxIds: params.postingCacheIds ?? DEFAULT_POSTING_CACHE_IDS });
     this.readConcurrency = params.readConcurrency ?? DEFAULT_READ_CONCURRENCY;
     this.segmentSize = params.segmentSize ?? DEFAULT_SEGMENT_SIZE;
+    this.sliceMilliseconds = params.sliceMilliseconds ?? DEFAULT_SLICE_MILLISECONDS;
     this.writeBatchIds = params.writeBatchIds ?? DEFAULT_WRITE_BATCH_IDS;
     this.writeBatchSize = params.writeBatchSize ?? DEFAULT_WRITE_BATCH_SIZE;
   }
@@ -496,12 +510,15 @@ export class TrigramIndex {
       await this.postingsStore.commit({ entries });
       this.invalidatePostings();
     };
+    await postings.group(this.pause);
     let batch: SegmentPostingRun[] = [];
     let batchIds = 0;
     for (const run of postings.runs()) {
       if (this.commonTrigrams.has(run.trigram)) {
         continue;
       }
+      // Taking a run sorts its ids, and encoding it is work too.
+      await this.yieldWhenBusy();
       batch.push(run);
       batchIds += run.ids.length;
       if (batch.length < this.writeBatchSize && batchIds < this.writeBatchIds) {
@@ -850,6 +867,13 @@ export class TrigramIndex {
     this.invalidatePostings();
   }
 
+  /**
+   * {@link yieldWhenBusy}, bound, for the steps of `SegmentPostings.group`.
+   */
+  private readonly pause = async (): Promise<void> => {
+    await this.yieldWhenBusy();
+  };
+
   private async readPostings(trigram: number, segment: number, unknownSegments: Set<number>): Promise<Uint32Array> {
     const trigrams = this.segmentTrigrams[segment];
     if (!trigrams || !hasTrigram(trigrams, trigram)) {
@@ -890,6 +914,7 @@ export class TrigramIndex {
       const id = firstId + index;
       postings.addText(text, id);
       indexed.push({ entry: { id, mtime: file.mtime, size: file.size }, path: file.path });
+      await this.yieldWhenBusy();
     });
     return indexed;
   }
@@ -910,6 +935,7 @@ export class TrigramIndex {
       } else {
         postings.addText(text, item.entry.id);
       }
+      await this.yieldWhenBusy();
     });
     // A file whose text could not be read as recorded loses its record before its postings are rewritten without it.
     await this.removeEntries(stale);
@@ -917,7 +943,9 @@ export class TrigramIndex {
     const oldTrigrams = this.segmentTrigrams[segment];
     const newTrigrams = postings.getTrigrams().filter((trigram) => !this.commonTrigrams.has(trigram));
     let entries: [string, Uint8Array][] = [];
+    await postings.group(this.pause);
     for (const run of postings.runs()) {
+      await this.yieldWhenBusy();
       if (this.commonTrigrams.has(run.trigram)) {
         continue;
       }
@@ -1002,6 +1030,19 @@ export class TrigramIndex {
     // The list is written before the postings, so it always names at least every record the segment has.
     await this.postingsStore.set(toSegmentKey(segment), merged);
     this.segmentTrigrams[segment] = merged;
+  }
+
+  /**
+   * Gives the event loop a turn once this slice of work has run for {@link TrigramIndexConstructorParams.sliceMilliseconds}.
+   *
+   * @returns A promise that resolves at once, or on the next event loop turn.
+   */
+  private async yieldWhenBusy(): Promise<void> {
+    if (performance.now() - this.sliceStart < this.sliceMilliseconds) {
+      return;
+    }
+    await yieldToEventLoop();
+    this.sliceStart = performance.now();
   }
 }
 

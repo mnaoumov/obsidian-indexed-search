@@ -35,6 +35,20 @@ interface IndexPlugin {
   readonly trigramIndexComponent: TrigramIndexComponent;
 }
 
+/**
+ * A main-thread long task seen during the build.
+ */
+interface LongTask {
+  /**
+   * How long the main thread was blocked, in milliseconds.
+   */
+  readonly duration: number;
+  /**
+   * When it started, in whole seconds after the build began.
+   */
+  readonly second: number;
+}
+
 const BYTES_PER_MEGABYTE = 1024 * 1024;
 const PEAK_BUDGET_IN_BYTES = 256 * BYTES_PER_MEGABYTE;
 const DISK_BUDGET_IN_BYTES = 220 * BYTES_PER_MEGABYTE;
@@ -44,8 +58,13 @@ const PLUGIN_ID = 'indexed-search';
 // record per path; the bound sits between the two, so a regression to per-path reads fails it.
 const RESTART_BUDGET_IN_MILLISECONDS = 2000;
 const SCAN_TIMEOUT_IN_MILLISECONDS = 900_000;
+// The longest the build may hold the main thread at once. With the reads and the grouping in one piece per segment,
+// it held it for 1.3 to 2.9 s five times per build; given turns every 16 ms, its longest task measured 77 and 128 ms
+// in two runs on a loaded machine.
+const STALL_BUDGET_IN_MILLISECONDS = 200;
 const STEADY_BUDGET_IN_BYTES = 64 * BYTES_PER_MEGABYTE;
 const STORE_IDS = ['trigram-files-v1', 'trigram-postings-v1'];
+const TICK_INTERVAL_IN_MILLISECONDS = 20;
 
 describe('the trigram index on the 37,000-note corpus', () => {
   let vaultPath = '';
@@ -73,7 +92,7 @@ describe('the trigram index on the 37,000-note corpus', () => {
 
   it('builds within the peak, steady and disk budgets, and restarts quickly without rereading', async () => {
     const measured = await evalInObsidian({
-      async callback({ app, bytesPerMegabyte, millisecondsPerSecond, pluginId, query, storeIds, term }) {
+      async callback({ app, bytesPerMegabyte, millisecondsPerSecond, pluginId, query, storeIds, term, tickIntervalInMilliseconds }) {
         const api = window.indexedSearchBenchmark?.benchmarkApi;
         if (!api) {
           throw new Error('The benchmark bundle is not loaded');
@@ -102,12 +121,42 @@ describe('the trigram index on the 37,000-note corpus', () => {
         const privateBytesBefore = await api.measurePrivateBytes();
         const storageBefore = await navigator.storage.estimate();
 
+        // Main-thread stalls during the build: every long task Chromium reports, and the largest gap between ticks
+        // of a short timer, which also catches a stall the long-task observer splits or misses.
+        const longTasks: LongTask[] = [];
         const buildStart = performance.now();
-        const { peak } = await api.withPeakMemory(async () => {
-          await app.plugins.enablePlugin(pluginId);
-          await getComponent().whenIdle();
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) { longTasks.push({ duration: Math.round(entry.duration), second: Math.round((entry.startTime - buildStart) / millisecondsPerSecond) }); }
         });
+        observer.observe({ type: 'longtask' });
+        let lastTick = performance.now();
+        let maxTickGap = 0;
+        const tickTimer = window.setInterval(() => {
+          const now = performance.now();
+          maxTickGap = Math.max(maxTickGap, now - lastTick);
+          lastTick = now;
+        }, tickIntervalInMilliseconds);
+        let peak: Awaited<ReturnType<typeof api.withPeakMemory>>['peak'];
+        try {
+          ({ peak } = await api.withPeakMemory(async () => {
+            await app.plugins.enablePlugin(pluginId);
+            await getComponent().whenIdle();
+          }));
+        } finally {
+          window.clearInterval(tickTimer);
+          observer.disconnect();
+        }
         const buildInMilliseconds = performance.now() - buildStart;
+        const longTaskDurations = longTasks.map((task) => task.duration);
+        const stalls = {
+          count: longTasks.length,
+          longest: Math.max(0, ...longTaskDurations),
+          maxTickGap: Math.round(maxTickGap),
+          over100: longTaskDurations.filter((duration) => duration > 100).length,
+          over250: longTaskDurations.filter((duration) => duration > 250).length,
+          top: [...longTasks].sort((a, b) => b.duration - a.duration).slice(0, 15),
+          total: longTaskDurations.reduce((sum, duration) => sum + duration, 0)
+        };
         const indexedFileCount = getComponent().getIndexedFileCount();
 
         const after = await api.settleMemory();
@@ -170,6 +219,7 @@ describe('the trigram index on the 37,000-note corpus', () => {
           queryInMilliseconds,
           restartInMilliseconds,
           restartReads,
+          stalls,
           storageUsageDelta: (storageAfter.usage ?? 0) - (storageBefore.usage ?? 0)
         };
       },
@@ -180,7 +230,8 @@ describe('the trigram index on the 37,000-note corpus', () => {
         pluginId: PLUGIN_ID,
         query: literalQuery('zq100x'),
         storeIds: STORE_IDS,
-        term: 'zq100x'
+        term: 'zq100x',
+        tickIntervalInMilliseconds: TICK_INTERVAL_IN_MILLISECONDS
       },
       vaultPath
     });
@@ -198,5 +249,6 @@ describe('the trigram index on the 37,000-note corpus', () => {
     // low; the largest rise over a low the build itself reached cannot.
     expect(Math.max(measured.peak.peakRss - measured.before.rss, measured.peak.peakRssRise)).toBeLessThanOrEqual(PEAK_BUDGET_IN_BYTES);
     expect(measured.storageUsageDelta).toBeLessThanOrEqual(DISK_BUDGET_IN_BYTES);
+    expect(measured.stalls.longest).toBeLessThanOrEqual(STALL_BUDGET_IN_MILLISECONDS);
   }, SCAN_TIMEOUT_IN_MILLISECONDS);
 });
