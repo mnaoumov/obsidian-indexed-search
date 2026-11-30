@@ -355,7 +355,10 @@ export class SearchNarrowingComponent extends LayoutReadyComponent {
     if (this.isPatched) {
       return;
     }
-    const view = this.app.workspace.getLeavesOfType(ViewType.Search)[0]?.view as SearchView | undefined;
+    // A deferred leaf holds a placeholder view with no queue component (Obsidian defers every leaf not shown at
+    // startup). The patch waits for a loaded one rather than loading it: loading a deferred view fires `layout-change`,
+    // which calls this again.
+    const view = this.app.workspace.getLeavesOfType(ViewType.Search).find((leaf) => !leaf.isDeferred)?.view as SearchView | undefined;
     if (!view) {
       return;
     }
