@@ -86,6 +86,10 @@ const QUERIES: readonly ParityQuery[] = [
   { isNarrowable: true, query: '/silver harbou?r lantern/' },
   { isNarrowable: true, query: 'ЖУРАВЛИНА' },
   { isNarrowable: true, query: 'σοφος' },
+  // CJK words are one or two characters: they narrow by their short grams, and the file name counts too.
+  { isNarrowable: true, query: '会议' },
+  { isNarrowable: true, query: '会' },
+  { isNarrowable: true, query: '/会(议|话)/' },
   { isNarrowable: true, query: 'quillwort lantern' },
   { isNarrowable: true, query: 'quillwort OR журавлина' },
   { isNarrowable: true, query: 'quillwort -lantern' },
@@ -141,6 +145,12 @@ describe('core Search parity with the plugin on and off', () => {
           if (index % 33 === 0) {
             lines.push('Ο ΣΟΦΟΣ.');
           }
+          if (index % 14 === 0) {
+            lines.push('今天的会议记录。');
+          }
+          if (index % 21 === 0) {
+            lines.push('会话很短。');
+          }
           if (index % 17 === 0) {
             lines.push('Filed under #plant/fern.');
           }
@@ -156,6 +166,7 @@ describe('core Search parity with the plugin on and off', () => {
         }
         await app.vault.create(`${folder}/name-only-marker.md`, 'Nothing to see in the body.');
         await app.vault.create(`${folder}/submarine.md`, 'Nothing here either.');
+        await app.vault.create(`${folder}/会议纪要.md`, 'Only the name holds the term.');
         await app.vault.create(
           `${folder}/board.canvas`,
           JSON.stringify({ edges: [], nodes: [{ height: 60, id: 'n1', text: 'canvasterm quillwort', type: 'text', width: 200, x: 0, y: 0 }] })

@@ -19,6 +19,11 @@
 import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
 
 import { getFoldTable } from './case-folding.ts';
+import {
+  getShortGramTable,
+  packBigram,
+  packUnigram
+} from './short-grams.ts';
 import { packTrigram } from './trigram-query.ts';
 
 /**
@@ -68,6 +73,7 @@ export class SegmentPostings {
   private pairs: Float64Array | Uint32Array = new Uint32Array(INITIAL_PAIR_CAPACITY);
   private segmentBase: number;
   private readonly segmentSize: number;
+  private readonly shortGramTable = getShortGramTable();
   private readonly trigramKeys: number[] = [];
 
   /**
@@ -81,7 +87,8 @@ export class SegmentPostings {
   }
 
   /**
-   * Adds the trigrams of one file's text, folded the way core Search folds case.
+   * Adds the trigrams and CJK short grams (see `short-grams.ts`) of one file's text, folded the way core Search
+   * folds case.
    *
    * @param text - The file's text.
    * @param id - The file's id, inside this segment.
@@ -91,14 +98,20 @@ export class SegmentPostings {
     if (localId < 0 || localId >= this.segmentSize) {
       throw new RangeError(`File id ${String(id)} is outside its segment`);
     }
-    if (text.length < TRIGRAM_LENGTH) {
-      return;
-    }
-    let first = ensureNonNullable(this.foldTable[text.charCodeAt(0)]);
-    let second = ensureNonNullable(this.foldTable[text.charCodeAt(1)]);
-    for (let index = TRIGRAM_LENGTH - 1; index < text.length; index++) {
+    let first = 0;
+    let second = 0;
+    for (let index = 0; index < text.length; index++) {
       const third = ensureNonNullable(this.foldTable[text.charCodeAt(index)]);
-      this.addPair(this.getDenseId(packTrigram(first, second, third)), localId);
+      if (index >= TRIGRAM_LENGTH - 1) {
+        this.addPair(this.getDenseId(packTrigram(first, second, third)), localId);
+      }
+      // A CJK code unit also gets its unigram, and its bigram with a CJK predecessor (code unit 0 is not CJK).
+      if (this.shortGramTable[third] === 1) {
+        this.addPair(this.getDenseId(packUnigram(third)), localId);
+        if (this.shortGramTable[second] === 1) {
+          this.addPair(this.getDenseId(packBigram(second, third)), localId);
+        }
+      }
       first = second;
       second = third;
     }

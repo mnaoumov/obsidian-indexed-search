@@ -148,6 +148,22 @@ describe('TrigramIndex', () => {
     }
   });
 
+  it('narrows one- and two-character CJK terms by their short grams', async () => {
+    const vault = new FakeVault({
+      'a.md': '今天的会议记录',
+      'b.md': '会 议',
+      'c.md': 'ひらがなとカタカナ',
+      'd.md': '한국어 회의',
+      'e.md': 'a plain note',
+      'f.md': '会'
+    });
+    const { index } = await openHarness(new IDBFactory());
+    await index.sync(vault.list(), vault.read);
+    for (const term of ['会议', '会', '议', 'ひら', 'カ', '한국', '회의', '记录x']) {
+      expect(await candidatePaths(index, vault, term), term).toEqual(vault.matching(term));
+    }
+  });
+
   it('answers from disk after a restart, reading no file', async () => {
     const factory = new IDBFactory();
     const vault = sampleVault();

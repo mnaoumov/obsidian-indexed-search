@@ -184,7 +184,8 @@ const FILE_KEY_PREFIX = 'f:';
 const HALF_DIVISOR = 2;
 const KEY_RADIX = 36;
 const META_KEY = 'meta';
-const SCHEMA_VERSION = 1;
+// Version 2 adds the CJK short grams (`short-grams.ts`): a version 1 index lacks them, so it must not be read.
+const SCHEMA_VERSION = 2;
 const SEGMENT_FILES_KEY_PREFIX = 's:';
 
 /**

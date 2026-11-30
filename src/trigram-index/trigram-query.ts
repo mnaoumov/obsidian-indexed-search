@@ -22,6 +22,13 @@ import {
   foldText,
   getFoldTable
 } from './case-folding.ts';
+import {
+  getShortGramTable,
+  isShortGram,
+  packBigram,
+  packUnigram,
+  unpackShortGram
+} from './short-grams.ts';
 
 /**
  * Matches every file: the term gives the index nothing to narrow by.
@@ -206,23 +213,24 @@ export function collectTrigrams(query: TrigramQuery, trigrams = new Set<number>(
 export function createPathChecker(query: TrigramQuery): (path: string) => boolean {
   const wanted = collectTrigrams(query);
   const mask = createTrigramMask(wanted);
+  const shortGramTable = getWantedShortGramTable(wanted);
   // Most paths hold none of the wanted trigrams, so that one answer, and each folder's own, is worked out once.
   const isSatisfiedByNone = doesTrigramSetSatisfy(query, new Set());
   const folders = new Map<string, FolderTrigrams>();
   return (path) => {
     const slash = path.lastIndexOf('/');
     if (slash === -1) {
-      const found = findTrigrams(path, wanted, mask);
+      const found = findTrigrams(path, wanted, mask, shortGramTable);
       return found.size === 0 ? isSatisfiedByNone : doesTrigramSetSatisfy(query, found);
     }
     const folderPath = path.slice(0, slash);
     let folder = folders.get(folderPath);
     if (!folder) {
-      const trigrams = findTrigrams(folderPath, wanted, mask);
+      const trigrams = findTrigrams(folderPath, wanted, mask, shortGramTable);
       folder = { isSatisfied: trigrams.size === 0 ? isSatisfiedByNone : doesTrigramSetSatisfy(query, trigrams), trigrams };
       folders.set(folderPath, folder);
     }
-    const inName = findTrigrams(path, wanted, mask, Math.max(0, slash - (TRIGRAM_LENGTH - 1)));
+    const inName = findTrigrams(path, wanted, mask, shortGramTable, Math.max(0, slash - (TRIGRAM_LENGTH - 1)));
     if (inName.size === 0) {
       return folder.isSatisfied;
     }
@@ -239,7 +247,8 @@ export function createPathChecker(query: TrigramQuery): (path: string) => boolea
 export function createTextChecker(query: TrigramQuery): (text: string) => boolean {
   const wanted = collectTrigrams(query);
   const mask = createTrigramMask(wanted);
-  return (text) => doesTrigramSetSatisfy(query, findTrigrams(text, wanted, mask));
+  const shortGramTable = getWantedShortGramTable(wanted);
+  return (text) => doesTrigramSetSatisfy(query, findTrigrams(text, wanted, mask, shortGramTable));
 }
 
 /**
@@ -342,11 +351,20 @@ export function regexQuery(source: string): TrigramQuery {
  * @returns A three-character string.
  */
 export function unpackTrigram(trigram: number): string {
+  if (isShortGram(trigram)) {
+    return unpackShortGram(trigram);
+  }
   const third = trigram % CODE_UNIT_RADIX;
   const rest = (trigram - third) / CODE_UNIT_RADIX;
   const second = rest % CODE_UNIT_RADIX;
   const first = (rest - second) / CODE_UNIT_RADIX;
   return String.fromCharCode(first, second, third);
+}
+
+function addIfWanted(found: Set<number>, wanted: ReadonlySet<number>, key: number): void {
+  if (wanted.has(key)) {
+    found.add(key);
+  }
 }
 
 function assertNever(value: never): never {
@@ -362,6 +380,9 @@ function assertNever(value: never): never {
 function createTrigramMask(trigrams: ReadonlySet<number>): Uint8Array {
   const mask = new Uint8Array(TRIGRAM_HASH_SIZE);
   for (const trigram of trigrams) {
+    if (isShortGram(trigram)) {
+      continue;
+    }
     const third = trigram % CODE_UNIT_RADIX;
     const second = Math.floor(trigram / CODE_UNIT_RADIX) % CODE_UNIT_RADIX;
     const first = Math.floor(trigram / CODE_UNIT_RADIX / CODE_UNIT_RADIX);
@@ -400,10 +421,12 @@ function doesTrigramSetSatisfy(query: TrigramQuery, trigrams: ReadonlySet<number
  * @param text - The text, unfolded.
  * @param wanted - The trigrams to look for.
  * @param mask - The {@link createTrigramMask} of `wanted`.
+ * @param shortGramTable - The CJK code unit table when `wanted` holds a short gram, else `null`, so a query with
+ * none skips the CJK check at every position.
  * @param start - Where in the text to start, so a caller scans a tail without copying it.
  * @returns The wanted trigrams the text contains.
  */
-function findTrigrams(text: string, wanted: ReadonlySet<number>, mask: Uint8Array, start = 0): Set<number> {
+function findTrigrams(text: string, wanted: ReadonlySet<number>, mask: Uint8Array, shortGramTable: null | Uint8Array, start = 0): Set<number> {
   const found = new Set<number>();
   if (wanted.size === 0) {
     return found;
@@ -420,6 +443,13 @@ function findTrigrams(text: string, wanted: ReadonlySet<number>, mask: Uint8Arra
         found.add(trigram);
       }
     }
+    if (shortGramTable?.[third] === 1) {
+      addIfWanted(found, wanted, packUnigram(third));
+      // Code unit 0 is not CJK, so the first position never pairs with the `second` it starts from.
+      if (shortGramTable[second] === 1) {
+        addIfWanted(found, wanted, packBigram(second, third));
+      }
+    }
     first = second;
     second = third;
   }
@@ -428,7 +458,7 @@ function findTrigrams(text: string, wanted: ReadonlySet<number>, mask: Uint8Arra
 
 function foldedLiteralQuery(folded: string): TrigramQuery {
   if (folded.length < TRIGRAM_LENGTH) {
-    return ALL_QUERY;
+    return shortLiteralQuery(folded);
   }
   const trigrams: TrigramQuery[] = [];
   for (let index = 0; index + TRIGRAM_LENGTH <= folded.length; index++) {
@@ -438,6 +468,10 @@ function foldedLiteralQuery(folded: string): TrigramQuery {
     });
   }
   return andQuery(trigrams);
+}
+
+function getWantedShortGramTable(wanted: ReadonlySet<number>): null | Uint8Array {
+  return [...wanted].some((key) => isShortGram(key)) ? getShortGramTable() : null;
 }
 
 /**
@@ -451,6 +485,20 @@ function foldedLiteralQuery(folded: string): TrigramQuery {
 function hashTrigram(first: number, second: number, third: number): number {
   // eslint-disable-next-line no-bitwise -- A hash: the shifts and the mask are the point.
   return ((first << TRIGRAM_HASH_FIRST_SHIFT) ^ (second << TRIGRAM_HASH_SECOND_SHIFT) ^ third) & (TRIGRAM_HASH_SIZE - 1);
+}
+
+/**
+ * The query a folded literal of fewer than three code units needs: its bigram when both units are CJK, else the
+ * unigram of each CJK unit, else nothing to narrow by. See `short-grams.ts`.
+ *
+ * @param folded - The literal, folded, with at most two code units.
+ * @returns The query.
+ */
+function shortLiteralQuery(folded: string): TrigramQuery {
+  const shortGramTable = getShortGramTable();
+  const codeUnits = Array.from({ length: folded.length }, (_, index) => folded.charCodeAt(index));
+  const [first, second] = codeUnits;
+  return first !== undefined && second !== undefined && shortGramTable[first] === 1 && shortGramTable[second] === 1 ? { kind: 'trigram', trigram: packBigram(first, second) } : andQuery(codeUnits.filter((codeUnit) => shortGramTable[codeUnit] === 1).map((codeUnit) => ({ kind: 'trigram', trigram: packUnigram(codeUnit) })));
 }
 
 function wrap(kind: 'and' | 'or', children: TrigramQuery[], empty: TrigramQuery): TrigramQuery {
