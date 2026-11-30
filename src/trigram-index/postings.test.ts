@@ -42,7 +42,7 @@ describe('checked posting decoding', () => {
   const range = { maxExclusive: 200, min: 100 };
 
   it('decodes a well-formed list inside its range', () => {
-    expect([...decodeCheckedPostings({ ...range, bytes: encodePostings([100, 101, 199], 100) }) ?? []]).toEqual([100, 101, 199]);
+    expect([...(decodeCheckedPostings({ ...range, bytes: encodePostings([100, 101, 199], 100) }) ?? [])]).toEqual([100, 101, 199]);
   });
 
   it.each([
@@ -76,8 +76,8 @@ describe('evaluateQuery', () => {
     const query = literalQuery('abcd');
     const [first = 0, second = 0] = [...collect(query)];
     const postings = new Map<number, null | Uint32Array>([[first, null], [second, Uint32Array.from([2, 4])]]);
-    expect([...evaluateQuery(query, postings) ?? []]).toEqual([2, 4]);
-    expect([...evaluateQuery(query, new Map()) ?? [-1]]).toEqual([]);
+    expect([...(evaluateQuery(query, postings) ?? [])]).toEqual([2, 4]);
+    expect([...(evaluateQuery(query, new Map()) ?? [-1])]).toEqual([]);
   });
 
   it('returns every file for an all query', () => {
@@ -85,7 +85,7 @@ describe('evaluateQuery', () => {
   });
 
   it('returns no file for a none query', () => {
-    expect([...evaluateQuery({ kind: 'none' }, new Map()) ?? [-1]]).toEqual([]);
+    expect([...(evaluateQuery({ kind: 'none' }, new Map()) ?? [-1])]).toEqual([]);
   });
 
   it('unites OR children, and returns every file once a child does', () => {
@@ -93,7 +93,7 @@ describe('evaluateQuery', () => {
     const one: TrigramQuery = { kind: 'trigram', trigram: 1 };
     const two: TrigramQuery = { kind: 'trigram', trigram: 2 };
     const common: TrigramQuery = { kind: 'trigram', trigram: 3 };
-    expect([...evaluateQuery({ children: [one, two], kind: 'or' }, postings) ?? []]).toEqual([2, 3, 4]);
+    expect([...(evaluateQuery({ children: [one, two], kind: 'or' }, postings) ?? [])]).toEqual([2, 3, 4]);
     expect(evaluateQuery({ children: [one, common, two], kind: 'or' }, postings)).toBeNull();
   });
 

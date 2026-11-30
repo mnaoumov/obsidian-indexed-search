@@ -43,7 +43,7 @@ vi.mock('./candidate-expression.ts', () => ({
 }));
 
 vi.mock('@obsidian-typings/obsidian-public-latest/implementations', async (importOriginal) => ({
-  ...await importOriginal<object>(),
+  ...(await importOriginal<object>()),
   getSearchMatcherGuards: vi.fn(() => ({}))
 }));
 

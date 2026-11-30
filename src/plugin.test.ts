@@ -23,7 +23,7 @@ import { Plugin } from './plugin.ts';
 import { TrigramIndexComponent } from './trigram-index/trigram-index-component.ts';
 
 vi.mock('@obsidian-typings/obsidian-public-latest/implementations', async (importOriginal) => ({
-  ...await importOriginal<object>(),
+  ...(await importOriginal<object>()),
   getObsidianSearchQueryConstructor: vi.fn(),
   // No node is recognized, so every query narrows nothing.
   getSearchMatcherGuards: vi.fn(() => new Proxy({}, { get: () => (): boolean => false }))
