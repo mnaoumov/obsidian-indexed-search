@@ -12,6 +12,8 @@
 
 import type { SearchView } from '@obsidian-typings/obsidian-public-latest';
 
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { evalInObsidian } from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
 import {
@@ -36,14 +38,16 @@ interface SettingsPlugin {
 
 const FOLDER = 'excalidraw';
 const PLUGIN_ID = 'indexed-search';
+const GARDEN_SKETCH_PATH = join('demo-vault', 'Materials', '02 Settings', 'Garden sketch.md');
 
 describe('ignoring Excalidraw drawing data', () => {
   let vaultPath = '';
 
   beforeAll(async () => {
     vaultPath = getTemporaryVault().path;
+    const gardenSketchText = await readFile(GARDEN_SKETCH_PATH, 'utf-8');
     await evalInObsidian({
-      async callback({ app, folder, lib: { waitUntil }, pluginId }) {
+      async callback({ app, folder, gardenSketch, lib: { waitUntil }, pluginId }) {
         await app.vault.createFolder(folder);
         const fence = '`'.repeat(3);
         await app.vault.create(
@@ -67,6 +71,8 @@ describe('ignoring Excalidraw drawing data', () => {
           ].join('\n')
         );
         await app.vault.create(`${folder}/plain.md`, 'A zebrawort in the meadow.');
+        // The demo vault's drawing, whose compressed data holds `cab` by chance.
+        await app.vault.create(`${folder}/garden.md`, gardenSketch);
         await app.vault.create(`${folder}/fake.md`, `## Drawing\n${fence}json\n{"text":"zebrawort"}\n${fence}\n`);
         await waitUntil({
           predicate: () => app.vault.getMarkdownFiles().every((file) => app.metadataCache.getFileCache(file)),
@@ -78,7 +84,7 @@ describe('ignoring Excalidraw drawing data', () => {
         }
         await plugin.trigramIndexComponent.whenIdle();
       },
-      input: { folder: FOLDER, pluginId: PLUGIN_ID },
+      input: { folder: FOLDER, gardenSketch: gardenSketchText, pluginId: PLUGIN_ID },
       vaultPath
     });
   });
@@ -86,6 +92,9 @@ describe('ignoring Excalidraw drawing data', () => {
   afterAll(async () => {
     await evalInObsidian({
       async callback({ app, folder, pluginId }) {
+        // An empty query stops the search, so its queue no longer reads the notes the next test file writes.
+        const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
+        view?.setQuery('');
         const plugin = app.plugins.getPlugin(pluginId) as null | SettingsPlugin;
         await plugin?.pluginSettingsComponent.editAndSave((settings) => {
           settings.shouldIgnoreExcalidrawDrawings = false;
@@ -109,27 +118,35 @@ describe('ignoring Excalidraw drawing data', () => {
         }
 
         async function runSearch(query: string): Promise<string[]> {
-          let leaf = app.workspace.getLeavesOfType('search')[0];
-          if (!leaf) {
-            app.internalPlugins.getEnabledPluginById('global-search')?.openGlobalSearch('');
-            leaf = app.workspace.getLeavesOfType('search')[0];
-          }
-          if (!leaf) {
-            throw new Error('Core Search view is not available');
-          }
+          // `openGlobalSearch` does not wait for the leaf it opens, and its late `setQuery('')` can cancel the first
+          // search, which then reads as a search with no result. `ensureSideLeaf` is awaited.
+          const leaf = app.workspace.getLeavesOfType('search')[0] ?? await app.workspace.ensureSideLeaf('search', 'left', { reveal: true });
           await app.workspace.revealLeaf(leaf);
           const view = leaf.view as SearchView;
           const component = view.queue;
           const originalStart = component.start.bind(component);
-          const stopped = new Promise<void>((resolve) => {
-            component.start = (options): ReturnType<typeof originalStart> =>
-              originalStart({
+          const stopped = new Promise<void>((resolve, reject) => {
+            component.start = (options): ReturnType<typeof originalStart> => {
+              let isCancelled = false;
+              return originalStart({
                 ...options,
+                onCancel(): void {
+                  isCancelled = true;
+                  options?.onCancel?.();
+                },
                 onStop(): void {
                   options?.onStop?.();
-                  resolve();
+                  // A cancel stops the queue first and reports the cancel right after, in the same call.
+                  queueMicrotask(() => {
+                    if (isCancelled) {
+                      reject(new Error(`The search for ${query} was cancelled before it finished`));
+                    } else {
+                      resolve();
+                    }
+                  });
                 }
               });
+            };
           });
           try {
             view.searchComponent.setValue(query);
@@ -143,8 +160,10 @@ describe('ignoring Excalidraw drawing data', () => {
 
         async function runAll(): Promise<Record<string, string[]>> {
           return {
+            cab: await runSearch('cab'),
             calamint: await runSearch('calamint'),
             kittenwort: await runSearch('kittenwort'),
+            shed: await runSearch('shed'),
             zebrawort: await runSearch('zebrawort')
           };
         }
@@ -161,13 +180,17 @@ describe('ignoring Excalidraw drawing data', () => {
     });
 
     expect(result.off).toEqual({
+      cab: [`${FOLDER}/garden.md`],
       calamint: [`${FOLDER}/sketch.excalidraw.md`],
       kittenwort: [`${FOLDER}/sketch.excalidraw.md`],
+      shed: [`${FOLDER}/garden.md`],
       zebrawort: [`${FOLDER}/fake.md`, `${FOLDER}/plain.md`, `${FOLDER}/sketch.excalidraw.md`]
     });
     expect(result.on).toEqual({
+      cab: [],
       calamint: [],
       kittenwort: [`${FOLDER}/sketch.excalidraw.md`],
+      shed: [`${FOLDER}/garden.md`],
       zebrawort: [`${FOLDER}/fake.md`, `${FOLDER}/plain.md`]
     });
   });
@@ -185,14 +208,7 @@ describe('ignoring Excalidraw drawing data', () => {
         });
 
         async function typeSearch(query: string): Promise<string[]> {
-          let leaf = app.workspace.getLeavesOfType('search')[0];
-          if (!leaf) {
-            app.internalPlugins.getEnabledPluginById('global-search')?.openGlobalSearch('');
-            leaf = app.workspace.getLeavesOfType('search')[0];
-          }
-          if (!leaf) {
-            throw new Error('Core Search view is not available');
-          }
+          const leaf = app.workspace.getLeavesOfType('search')[0] ?? await app.workspace.ensureSideLeaf('search', 'left', { reveal: true });
           await app.workspace.revealLeaf(leaf);
           const view = leaf.view as SearchView;
           const component = view.queue;
