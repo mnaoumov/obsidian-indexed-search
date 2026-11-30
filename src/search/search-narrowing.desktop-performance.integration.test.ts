@@ -6,7 +6,8 @@
  *
  * Each query runs with the plugin disabled, so core scans every file, and then enabled with its index caught up,
  * so the plugin narrows core's queue. Each side takes the median of a few runs, timed from `startSearch` until
- * core's queue first runs dry, with the OS file cache warm and the result pane rendering.
+ * core's queue first runs dry, with the OS file cache warm and the result pane rendering. Every run follows a search,
+ * not timed, for a term nothing holds, so core never answers it with its shortcut for a repeated or extended query.
  */
 
 import { waitForPerformanceVaultScan } from '@mnaoumov/obsidian-dev-toolkit/test-runners/performance-vault-scan';

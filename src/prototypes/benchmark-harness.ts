@@ -75,20 +75,47 @@ export function fileNameCandidates(paths: readonly string[], term: BruteScanTerm
 }
 
 /**
- * Runs core Search once and waits for its queue to stop.
+ * A query no note, name or path holds, searched before each timed run. Core re-scans only the previous search's
+ * matches when a query repeats or extends it (catalyst 1.15.1), so without it every run after the first timed that
+ * shortcut, not a search.
+ */
+const RESET_QUERY = 'zqxjresetzqxj';
+
+/**
+ * Runs core Search once, after a search, not timed, for a term nothing holds, and waits for its queue to stop.
  *
  * @param params - The query and, optionally, the candidate files.
  * @returns The elapsed time and the matching paths.
  */
 export async function runCoreSearch(params: RunCoreSearchParams): Promise<CoreSearchResult> {
+  const view = await getSearchView(params.app);
+  await searchOnce(view, { ...params, query: RESET_QUERY });
+  return searchOnce(view, params);
+}
+
+async function getSearchView(app: App): Promise<SearchView> {
+  let leaf = app.workspace.getLeavesOfType('search')[0];
+  if (!leaf) {
+    app.internalPlugins.getEnabledPluginById('global-search')?.openGlobalSearch('');
+    leaf = app.workspace.getLeavesOfType('search')[0];
+  }
+  if (!leaf) {
+    throw new Error('Core Search view is not available');
+  }
+  await app.workspace.revealLeaf(leaf);
+  return leaf.view as SearchView;
+}
+
+async function searchOnce(view: SearchView, params: RunCoreSearchParams): Promise<CoreSearchResult> {
   const { app, candidatePaths, query } = params;
-  const view = await getSearchView(app);
   const component = view.queue;
   const originalStart = component.start.bind(component);
   const vault = app.vault;
   const originalGetFiles = vault.getFiles.bind(vault);
   function restoreStart(): void {
-    component.start = originalStart;
+    // Deleted, not assigned back: an own `start` left on the component would shadow the prototype, so a plugin that
+    // patches the prototype afterwards (enabled after a plain run) would never see a search.
+    Reflect.deleteProperty(component, 'start');
   }
   // Set by the queue's wrapper below, which runs later than this function's own flow analysis can see.
   const release: ReleaseMark = { time: null };
@@ -135,17 +162,4 @@ export async function runCoreSearch(params: RunCoreSearchParams): Promise<CoreSe
     releaseInMilliseconds: release.time === null ? null : release.time - startTime,
     syncInMilliseconds: syncEndTime - startTime
   };
-}
-
-async function getSearchView(app: App): Promise<SearchView> {
-  let leaf = app.workspace.getLeavesOfType('search')[0];
-  if (!leaf) {
-    app.internalPlugins.getEnabledPluginById('global-search')?.openGlobalSearch('');
-    leaf = app.workspace.getLeavesOfType('search')[0];
-  }
-  if (!leaf) {
-    throw new Error('Core Search view is not available');
-  }
-  await app.workspace.revealLeaf(leaf);
-  return leaf.view as SearchView;
 }
