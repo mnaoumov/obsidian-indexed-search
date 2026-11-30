@@ -2,9 +2,9 @@
 excalidraw-plugin: parsed
 ---
 
-<!-- markdownlint-disable-file MD022 MD025 MD031 -- Excalidraw's own file layout: a second H1, and the Drawing heading, its fence and the %% markers with no blank line between them -->
-
 # Garden sketch
+
+<!-- markdownlint-disable-file MD022 MD025 MD031 -- Excalidraw's own file layout: a second H1, and the Drawing heading, its fence and the %% markers with no blank line between them -->
 
 An `Excalidraw` drawing of a garden shed: one box with a label. Without `Excalidraw` installed, this note opens as plain Markdown, and the block under `Drawing` is the drawing itself, compressed to base64. By pure chance that block spells a short English word, which this note's text never says and no other note in its folder holds. [02 Settings](<../../02 Settings.md>) uses it to show the **Ignore `Excalidraw` drawing data** setting.
 
