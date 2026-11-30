@@ -59,8 +59,8 @@ const PLUGIN_ID = 'indexed-search';
 const RESTART_BUDGET_IN_MILLISECONDS = 2000;
 const SCAN_TIMEOUT_IN_MILLISECONDS = 900_000;
 // The longest the build may hold the main thread at once. With the reads and the grouping in one piece per segment,
-// it held it for 1.3 to 2.9 s five times per build; given turns every 16 ms, its longest task measured 77 ms on a
-// loaded machine.
+// it held it for 1.3 to 2.9 s five times per build; given turns every 16 ms, its longest task measured 77 and 128 ms
+// in two runs on a loaded machine.
 const STALL_BUDGET_IN_MILLISECONDS = 200;
 const STEADY_BUDGET_IN_BYTES = 64 * BYTES_PER_MEGABYTE;
 const STORE_IDS = ['trigram-files-v1', 'trigram-postings-v1'];
