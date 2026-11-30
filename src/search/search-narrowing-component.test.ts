@@ -613,6 +613,22 @@ describe('SearchNarrowingComponent', () => {
       expect(search().items.queue).toEqual([]);
     });
 
+    it('waits for a deferred Search leaf to load before patching it', async () => {
+      // A deferred leaf's placeholder view has no queue component, so patching it threw at layout ready.
+      const getLeavesOfType = vi.spyOn(app.workspace, 'getLeavesOfType').mockReturnValue(castTo([{ isDeferred: true, view: {} }]));
+      component.load();
+      app.workspace.setLayoutReady__();
+      await vi.waitFor(() => {
+        expect(getLeavesOfType).toHaveBeenCalled();
+      });
+      expect(paths(search().items.queue)).toEqual(['a.md', 'b.md', 'c.md', 'd.txt']);
+
+      getLeavesOfType.mockReturnValue(castTo([{ isDeferred: false, view }]));
+      app.workspace.trigger('layout-change');
+
+      expect(search().items.queue).toEqual([]);
+    });
+
     it('removes the patch on unload', async () => {
       await loadPatched();
       component.unload();
