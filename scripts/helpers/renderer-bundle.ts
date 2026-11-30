@@ -73,7 +73,7 @@ export async function bundleForRenderer(entryUrl: URL, globalName?: string): Pro
     plugins: [obsidianModulePlugin],
     target: 'es2022',
     write: false,
-    ...globalName && { globalName }
+    ...(globalName && { globalName })
   });
   const code = result.outputFiles[0]?.text;
   if (!code) {
