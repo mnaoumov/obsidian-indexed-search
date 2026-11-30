@@ -1,3 +1,4 @@
+import { noopAsync } from '@mnaoumov/typescript-lib/function';
 import {
   describe,
   expect,
@@ -59,6 +60,46 @@ describe('SegmentPostings', () => {
     expect(runs.get(trigramOf('会议'))).toEqual([1]);
     expect(runs.get(trigramOf('a会议'))).toEqual([1]);
     expect(runs.size).toBe(5);
+  });
+
+  it('yields every run with its ids ascending when files arrive out of order', () => {
+    const segmentBase = 64;
+    const postings = new SegmentPostings({ segmentBase, segmentSize: 64 });
+    const texts = Array.from({ length: 64 }, (_, index) => `w${String(index % 7)}x ${String(index * 37 % 101)} tail${String(index % 3)}`);
+    const expected = new Map<number, number[]>();
+    // A fixed shuffle of the local ids, so the pairs of each trigram are scattered across the buffer.
+    for (let step = 0; step < texts.length; step++) {
+      const localId = step * 29 % texts.length;
+      const text = texts[localId] ?? '';
+      postings.addText(text, segmentBase + localId);
+      for (let index = 0; index + 3 <= text.length; index++) {
+        const trigram = trigramOf(text.slice(index, index + 3));
+        const ids = expected.get(trigram) ?? [];
+        if (!ids.includes(segmentBase + localId)) {
+          ids.push(segmentBase + localId);
+        }
+        expected.set(trigram, ids);
+      }
+    }
+    const runs = [...postings.runs()];
+    expect(new Map(runs.map((run) => [run.trigram, [...run.ids]]))).toEqual(new Map([...expected].map(([trigram, ids]) => [trigram, ids.sort((left, right) => left - right)])));
+  });
+
+  it('groups in steps that wait for the caller, and yields the same runs as grouping at once', async () => {
+    const text = Array.from({ length: 2000 }, (_, index) => String.fromCodePoint(0x4E_00 + index)).join('');
+    const grouped = new SegmentPostings({ segmentBase: 0, segmentSize: 64 });
+    const direct = new SegmentPostings({ segmentBase: 0, segmentSize: 64 });
+    for (let id = 63; id >= 0; id -= 3) {
+      grouped.addText(text.slice(id * 7), id);
+      direct.addText(text.slice(id * 7), id);
+    }
+    let pauses = 0;
+    await grouped.group(async () => {
+      pauses++;
+      await noopAsync();
+    });
+    expect(pauses).toBeGreaterThan(0);
+    expect(runsByTrigram(grouped)).toEqual(runsByTrigram(direct));
   });
 
   it('refuses an id outside its segment', () => {

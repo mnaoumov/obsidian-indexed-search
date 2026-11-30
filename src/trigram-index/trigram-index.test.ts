@@ -164,6 +164,19 @@ describe('TrigramIndex', () => {
     }
   });
 
+  it('gives the event loop turns during a build and a rebuild, and still narrows exactly', async () => {
+    const longText = Array.from({ length: 3000 }, (_, index) => String.fromCodePoint(0x4E_00 + index)).join('');
+    const vault = new FakeVault({ 'a.md': longText, 'b.md': `${longText} quillwort`, 'c.md': 'plain' });
+    const { index } = await openHarness(new IDBFactory(), { ...SMALL_SEGMENT, compactShare: 0.1, sliceMilliseconds: 0 });
+    await index.sync(vault.list(), vault.read);
+    expect(await candidatePaths(index, vault, 'quillwort')).toEqual(['b.md']);
+    vault.write('c.md', 'plain again');
+    await index.update(vault.list(), vault.read);
+    await index.maintain(vault.read, vault.stat);
+    expect(await candidatePaths(index, vault, 'quillwort')).toEqual(['b.md']);
+    expect(await candidatePaths(index, vault, '丁')).toEqual(vault.matching('丁'));
+  });
+
   it('answers from disk after a restart, reading no file', async () => {
     const factory = new IDBFactory();
     const vault = sampleVault();

@@ -55,6 +55,7 @@ export interface SegmentPostingsConstructorParams {
   readonly segmentSize: number;
 }
 
+const GROUP_STEPS_PER_PAUSE = 4096;
 const GROWTH_FACTOR = 2;
 const INITIAL_DENSE_CAPACITY = 4096;
 const INITIAL_PAIR_CAPACITY = 65_536;
@@ -68,6 +69,7 @@ export class SegmentPostings {
   private readonly denseIds = new Map<number, number>();
   private documentFrequencies = new Uint32Array(INITIAL_DENSE_CAPACITY);
   private readonly foldTable = getFoldTable();
+  private isGrouped = false;
   private lastSeen = new Int32Array(INITIAL_DENSE_CAPACITY).fill(-1);
   private pairCount = 0;
   private pairs: Float64Array | Uint32Array = new Uint32Array(INITIAL_PAIR_CAPACITY);
@@ -140,6 +142,19 @@ export class SegmentPostings {
   }
 
   /**
+   * Groups the pairs by trigram, giving the caller a turn every few thousand steps, so a segment's grouping never
+   * holds the main thread in one piece. {@link runs} groups at once whatever this has not.
+   *
+   * @param pause - Called between steps; the grouping waits for it.
+   * @returns A promise that resolves once the pairs are grouped.
+   */
+  public async group(pause: () => Promise<void>): Promise<void> {
+    for (const _step of this.groupSteps()) {
+      await pause();
+    }
+  }
+
+  /**
    * Empties the collection for another segment, keeping its buffers.
    *
    * @param segmentBase - The first id of the next segment.
@@ -147,6 +162,7 @@ export class SegmentPostings {
   public reset(segmentBase: number): void {
     this.segmentBase = segmentBase;
     this.pairCount = 0;
+    this.isGrouped = false;
     this.denseIds.clear();
     this.trigramKeys.length = 0;
     this.lastSeen.fill(-1);
@@ -154,25 +170,27 @@ export class SegmentPostings {
   }
 
   /**
-   * Sorts the pairs and yields one run per trigram. Call once per segment, after every text is added.
+   * Yields one run per trigram, its file ids ascending. Call once per segment, after every text is added.
    *
    * @yields Each trigram with its file ids.
    */
   public *runs(): Generator<SegmentPostingRun> {
-    const sorted = this.pairs.subarray(0, this.pairCount).sort();
-    // Packed pairs in 32 bits turn into their file ids in place, so a run is a view and the ids cost no copy.
-    const isInPlace = sorted instanceof Uint32Array;
-    let runStart = 0;
-    while (runStart < this.pairCount) {
-      const denseId = Math.floor(ensureNonNullable(sorted[runStart]) / this.segmentSize);
-      let runEnd = runStart;
-      while (runEnd < this.pairCount && Math.floor(ensureNonNullable(sorted[runEnd]) / this.segmentSize) === denseId) {
-        sorted[runEnd] = this.segmentBase + (ensureNonNullable(sorted[runEnd]) % this.segmentSize);
-        runEnd++;
+    for (const _step of this.groupSteps()) {
+      // Grouped in one piece: the caller did not group first.
+    }
+    const pairs = this.pairs;
+    let start = 0;
+    for (let denseId = 0; denseId < this.trigramKeys.length; denseId++) {
+      const end = start + ensureNonNullable(this.documentFrequencies[denseId]);
+      // Files are read concurrently, so a bucket's ids can arrive out of order; it is small, so sorting it is cheap.
+      const run = pairs.subarray(start, end).sort();
+      for (let index = 0; index < run.length; index++) {
+        run[index] = this.segmentBase + (ensureNonNullable(run[index]) % this.segmentSize);
       }
-      const ids = isInPlace ? sorted.subarray(runStart, runEnd) : Uint32Array.from(sorted.subarray(runStart, runEnd));
+      // Packed pairs in 32 bits turn into their file ids in place, so a run is a view and the ids cost no copy.
+      const ids = run instanceof Uint32Array ? run : Uint32Array.from(run);
       yield { ids, trigram: ensureNonNullable(this.trigramKeys[denseId]) };
-      runStart = runEnd;
+      start = end;
     }
   }
 
@@ -214,6 +232,51 @@ export class SegmentPostings {
       this.pairs = this.copyPairs(this.pairs.length, true);
     }
     return denseId;
+  }
+
+  /**
+   * Groups the pairs in place by their dense trigram id (an American flag sort, whose bucket sizes are the document
+   * frequencies already counted), and yields every {@link GROUP_STEPS_PER_PAUSE} steps. One `sort()` of a segment's
+   * pairs, about 12 million on a segment of 8,192 notes, held the main thread for about a second.
+   *
+   * @yields Between steps; nothing.
+   */
+  private *groupSteps(): Generator<void> {
+    if (this.isGrouped) {
+      return;
+    }
+    const pairs = this.pairs;
+    const denseCount = this.trigramKeys.length;
+    // The first slot of each bucket not yet holding one of its own pairs.
+    const next = new Uint32Array(denseCount);
+    let offset = 0;
+    for (let denseId = 0; denseId < denseCount; denseId++) {
+      next[denseId] = offset;
+      offset += ensureNonNullable(this.documentFrequencies[denseId]);
+    }
+    let steps = 0;
+    let end = 0;
+    for (let denseId = 0; denseId < denseCount; denseId++) {
+      end += ensureNonNullable(this.documentFrequencies[denseId]);
+      // Every pair of an earlier bucket is already home, so a pair found here belongs here or to a later bucket.
+      let position = ensureNonNullable(next[denseId]);
+      while (position < end) {
+        if (++steps % GROUP_STEPS_PER_PAUSE === 0) {
+          yield;
+        }
+        const pair = ensureNonNullable(pairs[position]);
+        const target = Math.floor(pair / this.segmentSize);
+        if (target === denseId) {
+          position++;
+          continue;
+        }
+        const slot = ensureNonNullable(next[target]);
+        next[target] = slot + 1;
+        pairs[position] = ensureNonNullable(pairs[slot]);
+        pairs[slot] = pair;
+      }
+    }
+    this.isGrouped = true;
   }
 }
 
