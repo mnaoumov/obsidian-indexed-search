@@ -172,27 +172,35 @@ describe('core Search parity with the plugin on and off', () => {
         };
 
         async function runSearch(query: string, duringScan?: () => Promise<void>): Promise<SearchRun> {
-          let leaf = app.workspace.getLeavesOfType('search')[0];
-          if (!leaf) {
-            app.internalPlugins.getEnabledPluginById('global-search')?.openGlobalSearch('');
-            leaf = app.workspace.getLeavesOfType('search')[0];
-          }
-          if (!leaf) {
-            throw new Error('Core Search view is not available');
-          }
+          // `openGlobalSearch` does not wait for the leaf it opens, and its late `setQuery('')` cancelled the first
+          // search on a loaded machine, which then read as a search with no result. `ensureSideLeaf` is awaited.
+          const leaf = app.workspace.getLeavesOfType('search')[0] ?? await app.workspace.ensureSideLeaf('search', 'left', { reveal: true });
           await app.workspace.revealLeaf(leaf);
           const view = leaf.view as SearchView;
           const component = view.queue;
           const originalStart = component.start.bind(component);
-          const stopped = new Promise<void>((resolve) => {
-            component.start = (options): ReturnType<typeof originalStart> =>
-              originalStart({
+          const stopped = new Promise<void>((resolve, reject) => {
+            component.start = (options): ReturnType<typeof originalStart> => {
+              let isCancelled = false;
+              return originalStart({
                 ...options,
+                onCancel(): void {
+                  isCancelled = true;
+                  options?.onCancel?.();
+                },
                 onStop(): void {
                   options?.onStop?.();
-                  resolve();
+                  // A cancel stops the queue first and reports the cancel right after, in the same call.
+                  queueMicrotask(() => {
+                    if (isCancelled) {
+                      reject(new Error(`The search for ${query} was cancelled before it finished`));
+                    } else {
+                      resolve();
+                    }
+                  });
                 }
               });
+            };
           });
           reads = 0;
           try {
@@ -242,6 +250,9 @@ describe('core Search parity with the plugin on and off', () => {
       async callback({ app, folder, pluginId }) {
         window.indexedSearchParityTest?.restore();
         Reflect.deleteProperty(window, 'indexedSearchParityTest');
+        // An empty query stops the search, so its queue no longer reads the notes the next test file writes.
+        const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
+        view?.setQuery('');
         if (!app.plugins.enabledPlugins.has(pluginId)) {
           await app.plugins.enablePlugin(pluginId);
         }
@@ -256,7 +267,9 @@ describe('core Search parity with the plugin on and off', () => {
   });
 
   it.each(QUERIES)('returns core\'s own results for $query', async ({ after, isNarrowable, query }) => {
-    const result = await evalInObsidian({
+    const input = { pluginId: PLUGIN_ID, previousQuery: after ?? RESET_QUERY, query };
+    // Two calls, not one: four full scans and a re-enable in one call outran the 30 s per-call cap on a loaded machine.
+    const plain = await evalInObsidian({
       async callback({ app, pluginId, previousQuery, query: searchQuery }) {
         const state = window.indexedSearchParityTest;
         if (!state) {
@@ -264,7 +277,17 @@ describe('core Search parity with the plugin on and off', () => {
         }
         await app.plugins.disablePlugin(pluginId);
         await state.runSearch(previousQuery);
-        const plain = await state.runSearch(searchQuery);
+        return state.runSearch(searchQuery);
+      },
+      input,
+      vaultPath
+    });
+    const narrowed = await evalInObsidian({
+      async callback({ app, pluginId, previousQuery, query: searchQuery }) {
+        const state = window.indexedSearchParityTest;
+        if (!state) {
+          throw new Error('The parity test state is missing');
+        }
         await app.plugins.enablePlugin(pluginId);
         const plugin = app.plugins.getPlugin(pluginId) as IndexPlugin | null;
         if (!plugin) {
@@ -272,12 +295,12 @@ describe('core Search parity with the plugin on and off', () => {
         }
         await plugin.trigramIndexComponent.whenIdle();
         await state.runSearch(previousQuery);
-        const narrowed = await state.runSearch(searchQuery);
-        return { narrowed, plain };
+        return state.runSearch(searchQuery);
       },
-      input: { pluginId: PLUGIN_ID, previousQuery: after ?? RESET_QUERY, query },
+      input,
       vaultPath
     });
+    const result = { narrowed, plain };
 
     expect(result.plain.paths.length).toBeGreaterThan(0);
     expect(result.narrowed.paths).toEqual(result.plain.paths);

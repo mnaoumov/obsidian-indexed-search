@@ -14,10 +14,7 @@
  * steps lives on the renderer's `window`.
  */
 
-import type {
-  App,
-  TFile
-} from 'obsidian';
+import type { App } from 'obsidian';
 
 import { evalInObsidian } from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
@@ -30,7 +27,10 @@ import {
 } from 'vitest';
 
 import type { TrigramIndexComponent } from './trigram-index-component.ts';
-import type { TrigramIndexConstructorParams } from './trigram-index.ts';
+import type {
+  IndexedFileStat,
+  TrigramIndexConstructorParams
+} from './trigram-index.ts';
 import type { TrigramQuery } from './trigram-query.ts';
 
 import { literalQuery } from './trigram-query.ts';
@@ -55,7 +55,6 @@ interface RecoveryState {
   readonly armKill: (killAt: number, victim: null | TrigramIndexComponent) => void;
   readonly candidatePaths: (component: TrigramIndexComponent) => Promise<string[]>;
   readonly createComponent: () => TrigramIndexComponent;
-  readonly getChangeCount: () => number;
   readonly getReadCount: () => number;
   readonly getSurvivor: () => null | TrigramIndexComponent;
   readonly getUpdatedCount: () => number;
@@ -126,22 +125,22 @@ describe('trigram index recovery after a kill', () => {
         let killAtRead = Infinity;
         let victim: null | TrigramIndexComponent = null;
         let survivor: null | TrigramIndexComponent = null;
-        let changeCount = 0;
-        const originalCachedRead = app.vault.cachedRead.bind(app.vault);
-        app.vault.cachedRead = async (file: TFile): Promise<string> => {
-          if (file.path.startsWith(`${folder}/`)) {
-            readCount++;
-            if (readCount === killAtRead) {
-              victim?.unload();
+        // Only the test components' own reads count. Counting every `cachedRead` of the notes also counted the
+        // metadata cache and an open Search view re-reading them, which on a loaded machine broke the read bounds.
+        function countReads(component: TrigramIndexComponent): TrigramIndexComponent {
+          const readFile = Reflect.get(component, 'readFile') as (file: IndexedFileStat) => Promise<null | string>;
+          async function countedReadFile(file: IndexedFileStat): Promise<null | string> {
+            if (file.path.startsWith(`${folder}/`)) {
+              readCount++;
+              if (readCount === killAtRead) {
+                victim?.unload();
+              }
             }
+            return readFile.call(component, file);
           }
-          return originalCachedRead(file);
-        };
-        const changedRef = app.metadataCache.on('changed', (file) => {
-          if (file.path.startsWith(`${folder}/`)) {
-            changeCount++;
-          }
-        });
+          Reflect.set(component, 'readFile', countedReadFile);
+          return component;
+        }
         const state: RecoveryState = {
           armKill(killAt: number, component: null | TrigramIndexComponent): void {
             readCount = 0;
@@ -153,9 +152,10 @@ describe('trigram index recovery after a kill', () => {
             return files.map((file) => file.path).filter((path) => path.startsWith(`${folder}/`)).sort();
           },
           createComponent(): TrigramIndexComponent {
-            return new Component({ app, indexOptions: { compactShare: 1, readConcurrency: 2, segmentSize, writeBatchSize: 8 }, pluginId: storePluginId });
+            return countReads(
+              new Component({ app, indexOptions: { compactShare: 1, readConcurrency: 2, segmentSize, writeBatchSize: 8 }, pluginId: storePluginId })
+            );
           },
-          getChangeCount: (): number => changeCount,
           getReadCount: (): number => readCount,
           getSurvivor: (): null | TrigramIndexComponent => survivor,
           getUpdatedCount: (): number => updated.size,
@@ -167,8 +167,6 @@ describe('trigram index recovery after a kill', () => {
           },
           notePaths,
           restore(): void {
-            app.vault.cachedRead = originalCachedRead;
-            app.metadataCache.offref(changedRef);
             survivor?.unload();
           },
           setSurvivor(component: TrigramIndexComponent): void {
@@ -187,7 +185,8 @@ describe('trigram index recovery after a kill', () => {
       },
       vaultPath
     });
-    // The metadata cache reads every new note too; the counting starts only once it is done.
+    // The metadata cache reads every new note too; its reads do not count, but the build waits for it, so the two do
+    // not compete on a loaded machine.
     await evalInObsidian({
       async callback({ app, lib: { waitUntil } }) {
         const state = window.indexedSearchRecoveryTest;
@@ -272,13 +271,19 @@ describe('trigram index recovery after a kill', () => {
   });
 
   it('resumes an update cut off mid-way, reading only changed notes', async () => {
-    const modified = await evalInObsidian({
-      async callback({ app, folder }) {
+    // The kill is armed before the first change: the index starts updating 500 ms after the last change it saw, which
+    // on a loaded machine came before a kill armed after the changes, so the update had already finished unharmed.
+    updatedCount = await evalInObsidian({
+      async callback({ app, folder, killAt }) {
         const state = window.indexedSearchRecoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }
-        const changesBefore = state.getChangeCount();
+        const survivor = state.getSurvivor();
+        if (!survivor) {
+          throw new Error('The build step left no index');
+        }
+        state.armKill(killAt, survivor);
         for (const path of state.notePaths) {
           const index = Number(path.slice(`${folder}/note-`.length, -'.md'.length));
           const file = app.vault.getFileByPath(path);
@@ -289,42 +294,21 @@ describe('trigram index recovery after a kill', () => {
           state.markUpdated(index);
           await app.vault.modify(file, index % 7 === 0 ? `changed ${String(index)} plain` : `changed ${String(index)} quillwort`);
         }
-        return { changesBefore, updatedCount: state.getUpdatedCount() };
+        return state.getUpdatedCount();
       },
-      input: { folder: FOLDER },
-      vaultPath
-    });
-    updatedCount = modified.updatedCount;
-    await evalInObsidian({
-      async callback({ changeTarget, lib: { waitUntil } }) {
-        const state = window.indexedSearchRecoveryTest;
-        if (!state) {
-          throw new Error('The recovery test state is missing');
-        }
-        // Every modified note's metadata is recomputed from its new text first, so those reads are over.
-        await waitUntil({
-          predicate: () => state.getChangeCount() >= changeTarget,
-          timeoutInMilliseconds: 20_000
-        });
-      },
-      input: { changeTarget: modified.changesBefore + modified.updatedCount },
+      input: { folder: FOLDER, killAt: UPDATE_KILL_READ },
       vaultPath
     });
     const readsBeforeKill = await evalInObsidian({
-      async callback({ killAt }) {
+      async callback() {
         const state = window.indexedSearchRecoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }
-        const survivor = state.getSurvivor();
-        if (!survivor) {
-          throw new Error('The build step left no index');
-        }
-        state.armKill(killAt, survivor);
-        await survivor.whenIdle();
+        // Runs whatever update is still pending at once, up to the kill.
+        await state.getSurvivor()?.whenIdle();
         return state.getReadCount();
       },
-      input: { killAt: UPDATE_KILL_READ },
       vaultPath
     });
     const resumed = await evalInObsidian({
