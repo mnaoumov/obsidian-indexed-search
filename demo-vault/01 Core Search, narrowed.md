@@ -32,9 +32,24 @@ Manual equivalent: type the same query into the Search pane.
 
 The parentheses matter, as they do in core Search: without them, `OR` would join only its left side to the folder filter, and `meadow` would be searched across the whole vault.
 
+## Short Chinese, Japanese and Korean words
+
+A word in Chinese, Japanese or Korean is often only one or two characters, too short for a trigram. For those scripts the index also keeps every single character and every pair of adjacent characters, so a query such as `会议` (meeting) narrows too.
+
+```code-button
+---
+caption: Search for 会议
+---
+require('/demoSetup.ts').searchInPane(app, 'path:"Materials/01 Core Search" 会议');
+```
+
+Manual equivalent: type the same query into the Search pane.
+
+The pane lists [Meeting minutes](<./Materials/01 Core Search/Meeting minutes.md>), and core Search reads none of the English notes beside it.
+
 ## When the index steps aside
 
-Some queries give the index nothing to check: a term of one or two characters, a regular expression such as `/\d+/` that needs no particular three characters, a query made only of negations, properties such as `[status:done]`, and the `line:`, `block:`, `section:` and task operators. Core Search then reads every note, exactly as it does without the plugin, so such a query is as fast as before and never slower.
+Some queries give the index nothing to check: a term of one or two characters outside Chinese, Japanese and Korean, a regular expression such as `/\d+/` that needs no particular three characters, a query made only of negations, properties such as `[status:done]`, and the `line:`, `block:`, `section:` and task operators. Core Search then reads every note, exactly as it does without the plugin, so such a query is as fast as before and never slower.
 
 ```code-button
 ---

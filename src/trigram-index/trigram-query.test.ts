@@ -59,7 +59,11 @@ describe('createPathChecker', () => {
       literalQuery('Plants'),
       literalQuery('ab'),
       orQuery([literalQuery('wort/x'), literalQuery('quilt')]),
-      andQuery([literalQuery('plan'), literalQuery('wort')])
+      andQuery([literalQuery('plan'), literalQuery('wort')]),
+      literalQuery('会议'),
+      literalQuery('议'),
+      literalQuery('/会'),
+      regexQuery('会(议|话)')
     ];
     const paths = [
       'plants/QUILLWORT.md',
@@ -72,7 +76,12 @@ describe('createPathChecker', () => {
       'plants/quillwort/x.md',
       'plants/quillwort/y.md',
       '/quill',
-      'plants/'
+      'plants/',
+      '会议/记录.md',
+      '会/议.md',
+      'notes/会议.md',
+      'notes/会话.md',
+      '会'
     ];
     for (const query of queries) {
       const checkPath = createPathChecker(query);
@@ -96,6 +105,41 @@ describe('literalQuery', () => {
 
   it('dedupes repeated trigrams', () => {
     expect(formatQuery(literalQuery('aaaa'))).toBe('AAA');
+  });
+
+  it('requires the bigram of a two-unit CJK term and the unigram of a one-unit one', () => {
+    expect(formatQuery(literalQuery('会议'))).toBe('会议');
+    expect(formatQuery(literalQuery('会'))).toBe('会');
+    expect(formatQuery(literalQuery('ひら'))).toBe('ひら');
+    expect(formatQuery(literalQuery('한국'))).toBe('한국');
+  });
+
+  it('requires the unigram of the CJK unit of a mixed two-unit term', () => {
+    expect(formatQuery(literalQuery('a会'))).toBe('会');
+    expect(formatQuery(literalQuery('会1'))).toBe('会');
+  });
+
+  it('narrows nothing for a short term with no CJK unit, or a lone surrogate pair', () => {
+    expect(formatQuery(literalQuery('a'))).toBe('*');
+    expect(formatQuery(literalQuery(''))).toBe('*');
+    expect(formatQuery(literalQuery('\u{20000}'))).toBe('*');
+  });
+
+  it('finds the short grams of a CJK term in a text', () => {
+    expect(canTextSatisfy(literalQuery('会议'), '今天的会议记录')).toBe(true);
+    expect(canTextSatisfy(literalQuery('会议'), '会 议')).toBe(false);
+    expect(canTextSatisfy(literalQuery('议'), '会议')).toBe(true);
+    expect(canTextSatisfy(literalQuery('议'), 'meeting')).toBe(false);
+    expect(canTextSatisfy(andQuery([literalQuery('会议'), literalQuery('quill')]), '会议 quill')).toBe(true);
+  });
+});
+
+describe('regexQuery with CJK', () => {
+  it('narrows a short CJK regex by its short grams', () => {
+    expect(formatQuery(regexQuery('会(议|话)'))).toBe('(会议 OR 会话)');
+    expect(formatQuery(regexQuery('[会话]'))).toBe('(会 OR 话)');
+    expect(canTextSatisfy(regexQuery('会.*议'), '会 and 议')).toBe(true);
+    expect(canTextSatisfy(regexQuery('会.*议'), '会 only')).toBe(false);
   });
 });
 

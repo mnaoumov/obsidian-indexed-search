@@ -48,6 +48,19 @@ describe('SegmentPostings', () => {
     expect(postings.getDocumentFrequencies().get(trigramOf('abd'))).toBe(1);
   });
 
+  it('adds the unigrams and CJK bigrams of a text, even one shorter than a trigram', () => {
+    const postings = new SegmentPostings({ segmentBase: 0, segmentSize: 8 });
+    postings.addText('会', 0);
+    postings.addText('a会议', 1);
+    postings.addText('会 议', 2);
+    const runs = runsByTrigram(postings);
+    expect(runs.get(trigramOf('会'))).toEqual([0, 1, 2]);
+    expect(runs.get(trigramOf('议'))).toEqual([1, 2]);
+    expect(runs.get(trigramOf('会议'))).toEqual([1]);
+    expect(runs.get(trigramOf('a会议'))).toEqual([1]);
+    expect(runs.size).toBe(5);
+  });
+
   it('refuses an id outside its segment', () => {
     const postings = new SegmentPostings({ segmentBase: 8, segmentSize: 8 });
     expect(() => {
@@ -71,7 +84,8 @@ describe('SegmentPostings', () => {
       postings.addText(text, id);
     }
     const runs = [...postings.runs()];
-    expect(runs).toHaveLength(4998);
+    // 4,998 trigrams, and the text is CJK, so 5,000 unigrams and 4,999 bigrams too.
+    expect(runs).toHaveLength(14_997);
     expect(runs.every((run) => run.ids.length === 20)).toBe(true);
   });
 });
