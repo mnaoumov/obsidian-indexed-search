@@ -1,5 +1,32 @@
 # CHANGELOG
 
+## 1.2.0
+
+This release has 1 new feature, 1 fix, 2 improvements and 7 documentation changes. 7 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+
+### New
+
+- **search:** narrow one- and two-character CJK terms
+
+### Fixed
+
+- **search:** wait for a deferred Search leaf to load before patching it
+
+### Improved
+
+- **index:** keep the index build from blocking the main thread
+- **search:** narrow bare terms by file name and keep core's typing shortcut
+
+### Documentation
+
+- sign the license as Michael Naumov
+- **demo-vault:** open the Garden sketch drawing note with its H1
+- **readme:** add the missing comma to the Debugging section
+- write command names as one code span
+- **demo-vault:** try the drawing data setting on an `Excalidraw` note (#2)
+- **readme:** refresh the See also section
+- say the Open demo vault command is desktop-only
+
 ## 1.1.1
 
 This release has 1 fix, 1 improvement and 1 documentation change. 3 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
