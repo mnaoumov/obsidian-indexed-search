@@ -149,7 +149,8 @@ export class SegmentPostings {
    * @returns A promise that resolves once the pairs are grouped.
    */
   public async group(pause: () => Promise<void>): Promise<void> {
-    for (const _step of this.groupSteps()) {
+    const steps = this.groupSteps();
+    while (!steps.next().done) {
       await pause();
     }
   }
@@ -175,7 +176,8 @@ export class SegmentPostings {
    * @yields Each trigram with its file ids.
    */
   public *runs(): Generator<SegmentPostingRun> {
-    for (const _step of this.groupSteps()) {
+    const steps = this.groupSteps();
+    while (!steps.next().done) {
       // Grouped in one piece: the caller did not group first.
     }
     const pairs = this.pairs;
