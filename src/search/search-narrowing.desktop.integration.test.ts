@@ -14,12 +14,19 @@
  *
  * Search is driven through the view's own `startSearch`, which is what its input box calls; the result list is
  * read from the view's result lookup once its queue stops.
+ *
+ * Every phase that scans the vault runs as a job inside Obsidian: a short call starts it, and Node polls it until it
+ * ends. A full scan of the vault outlasted the transport's 30 s per-call cap on a loaded machine, so no call here
+ * waits on one. Each job times its steps, and a failure or a timeout names them, so a slow step says which it is.
  */
 
 import type { SearchView } from '@obsidian-typings/obsidian-public-latest';
 import type { TFile } from 'obsidian';
 
-import { evalInObsidian } from 'obsidian-integration-testing';
+import {
+  evalInObsidian,
+  pollInObsidian
+} from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
 import {
   afterAll,
@@ -44,6 +51,18 @@ interface IndexPlugin {
   readonly trigramIndexComponent: TrigramIndexComponent;
 }
 
+/**
+ * A job's state as Node reads it: JSON-serializable, so `pollInObsidian` can carry it out of Obsidian.
+ */
+interface ParityJob {
+  readonly error: null | string;
+  readonly isDone: boolean;
+  readonly result: ParityJobResult;
+  readonly steps: readonly ParityStep[];
+}
+
+type ParityJobResult = boolean | null | SearchRun;
+
 interface ParityQuery {
   /**
    * The query searched just before, as if typed on from it; when absent, a term nothing holds.
@@ -54,8 +73,18 @@ interface ParityQuery {
 }
 
 interface ParityState {
+  /**
+   * Starts a job in the background. Refuses while another job is still running, so two never overlap.
+   */
+  readonly begin: (work: (step: StepRunner) => Promise<ParityJobResult>) => void;
+  readonly readJob: () => ParityJob;
   readonly restore: () => void;
   readonly runSearch: (query: string, duringScan?: () => Promise<void>) => Promise<SearchRun>;
+}
+
+interface ParityStep {
+  readonly milliseconds: number;
+  readonly name: string;
 }
 
 interface SearchRun {
@@ -63,10 +92,22 @@ interface SearchRun {
   readonly reads: number;
 }
 
+type StepRunner = <T>(name: string, run: () => Promise<T>) => Promise<T>;
+
 const FOLDER = 'parity';
 const NOTE_COUNT = 600;
 const PLUGIN_ID = 'indexed-search';
 const RESET_QUERY = 'zqxjresetzqxj';
+const JOB_POLL_INTERVAL_IN_MILLISECONDS = 250;
+/**
+ * How long one job may take. A plain run is two full scans of the vault, about 2.2 s each when the suite runs at its
+ * usual pace, and a loaded machine has made a whole run three times slower than that pace and more.
+ */
+const JOB_TIMEOUT_IN_MILLISECONDS = 150_000;
+/**
+ * A case runs two jobs and a setup runs one, each within the job timeout.
+ */
+const CASE_TIMEOUT_IN_MILLISECONDS = 2 * JOB_TIMEOUT_IN_MILLISECONDS + 30_000;
 
 /**
  * The query corpus. `isNarrowable` marks the queries the index must narrow, so their narrowed run reads fewer notes.
@@ -117,60 +158,62 @@ describe('core Search parity with the plugin on and off', () => {
   beforeAll(async () => {
     vaultPath = getTemporaryVault().path;
     await evalInObsidian({
-      async callback({ app, folder, noteCount }) {
-        await app.vault.createFolder(folder);
-        await app.vault.createFolder(`${folder}/sub`);
-        const words = ['meadow', 'river', 'stone', 'cloud', 'ember', 'willow', 'harbour', 'lantern'];
-        for (let index = 0; index < noteCount; index++) {
-          const lines: string[] = [];
-          if (index % 19 === 0) {
-            lines.push('---', 'tags: [plant]', `status: ${index % 2 === 0 ? 'open' : 'done'}`, '---');
+      callback({ app, folder, noteCount }) {
+        async function createNotes(): Promise<void> {
+          await app.vault.createFolder(folder);
+          await app.vault.createFolder(`${folder}/sub`);
+          const words = ['meadow', 'river', 'stone', 'cloud', 'ember', 'willow', 'harbour', 'lantern'];
+          for (let index = 0; index < noteCount; index++) {
+            const lines: string[] = [];
+            if (index % 19 === 0) {
+              lines.push('---', 'tags: [plant]', `status: ${index % 2 === 0 ? 'open' : 'done'}`, '---');
+            }
+            lines.push(`Note ${String(index)} about the ${words[index % words.length] ?? ''} and the ${words[(index * 3) % words.length] ?? ''}.`);
+            if (index % 10 === 0) {
+              lines.push('A patch of Quillwort grows here.');
+            }
+            if (index % 25 === 0) {
+              lines.push('QUILLWORT, shouted.');
+            }
+            if (index % 15 === 0) {
+              lines.push('The silver harbour lantern.');
+            }
+            if (index % 20 === 0) {
+              lines.push('The silver harbor lantern.');
+            }
+            if (index % 12 === 0) {
+              lines.push('Кущ журавлина.');
+            }
+            if (index % 33 === 0) {
+              lines.push('Ο ΣΟΦΟΣ.');
+            }
+            if (index % 14 === 0) {
+              lines.push('今天的会议记录。');
+            }
+            if (index % 21 === 0) {
+              lines.push('会话很短。');
+            }
+            if (index % 17 === 0) {
+              lines.push('Filed under #plant/fern.');
+            }
+            if (index % 23 === 0) {
+              lines.push('- [ ] water the quillwort lantern');
+            }
+            if (index % 9 === 0) {
+              lines.push(`Code ${String(10_000 + index)}.`);
+            }
+            const name = index % 5 === 0 ? `alpha-${String(index)}` : (index % 7 === 0 ? `beta-${String(index)}` : `note-${String(index)}`);
+            const parent = index % 4 === 0 ? `${folder}/sub` : folder;
+            await app.vault.create(`${parent}/${name}.md`, lines.join('\n'));
           }
-          lines.push(`Note ${String(index)} about the ${words[index % words.length] ?? ''} and the ${words[(index * 3) % words.length] ?? ''}.`);
-          if (index % 10 === 0) {
-            lines.push('A patch of Quillwort grows here.');
-          }
-          if (index % 25 === 0) {
-            lines.push('QUILLWORT, shouted.');
-          }
-          if (index % 15 === 0) {
-            lines.push('The silver harbour lantern.');
-          }
-          if (index % 20 === 0) {
-            lines.push('The silver harbor lantern.');
-          }
-          if (index % 12 === 0) {
-            lines.push('Кущ журавлина.');
-          }
-          if (index % 33 === 0) {
-            lines.push('Ο ΣΟΦΟΣ.');
-          }
-          if (index % 14 === 0) {
-            lines.push('今天的会议记录。');
-          }
-          if (index % 21 === 0) {
-            lines.push('会话很短。');
-          }
-          if (index % 17 === 0) {
-            lines.push('Filed under #plant/fern.');
-          }
-          if (index % 23 === 0) {
-            lines.push('- [ ] water the quillwort lantern');
-          }
-          if (index % 9 === 0) {
-            lines.push(`Code ${String(10_000 + index)}.`);
-          }
-          const name = index % 5 === 0 ? `alpha-${String(index)}` : (index % 7 === 0 ? `beta-${String(index)}` : `note-${String(index)}`);
-          const parent = index % 4 === 0 ? `${folder}/sub` : folder;
-          await app.vault.create(`${parent}/${name}.md`, lines.join('\n'));
+          await app.vault.create(`${folder}/name-only-marker.md`, 'Nothing to see in the body.');
+          await app.vault.create(`${folder}/submarine.md`, 'Nothing here either.');
+          await app.vault.create(`${folder}/会议纪要.md`, 'Only the name holds the term.');
+          await app.vault.create(
+            `${folder}/board.canvas`,
+            JSON.stringify({ edges: [], nodes: [{ height: 60, id: 'n1', text: 'canvasterm quillwort', type: 'text', width: 200, x: 0, y: 0 }] })
+          );
         }
-        await app.vault.create(`${folder}/name-only-marker.md`, 'Nothing to see in the body.');
-        await app.vault.create(`${folder}/submarine.md`, 'Nothing here either.');
-        await app.vault.create(`${folder}/会议纪要.md`, 'Only the name holds the term.');
-        await app.vault.create(
-          `${folder}/board.canvas`,
-          JSON.stringify({ edges: [], nodes: [{ height: 60, id: 'n1', text: 'canvasterm quillwort', type: 'text', width: 200, x: 0, y: 0 }] })
-        );
 
         let reads = 0;
         const originalCachedRead = app.vault.cachedRead.bind(app.vault);
@@ -228,33 +271,121 @@ describe('core Search parity with the plugin on and off', () => {
           };
         }
 
+        let job: ParityJob = { error: null, isDone: true, result: null, steps: [] };
+
+        function begin(work: (step: StepRunner) => Promise<ParityJobResult>): void {
+          if (!job.isDone) {
+            throw new Error(`A parity job is still running, at ${JSON.stringify(job.steps)}`);
+          }
+          const steps: ParityStep[] = [];
+          job = { error: null, isDone: false, result: null, steps };
+          async function step<T>(name: string, run: () => Promise<T>): Promise<T> {
+            const startedAt = performance.now();
+            try {
+              return await run();
+            } finally {
+              steps.push({ milliseconds: Math.round(performance.now() - startedAt), name });
+            }
+          }
+          work(step)
+            .then((result) => {
+              job = { error: null, isDone: true, result, steps };
+            })
+            .catch((error: unknown) => {
+              job = { error: error instanceof Error ? error.message : String(error), isDone: true, result: null, steps };
+            });
+        }
+
         const state: ParityState = {
+          begin,
+          readJob(): ParityJob {
+            return { ...job, steps: [...job.steps] };
+          },
           restore(): void {
             app.vault.cachedRead = originalCachedRead;
           },
           runSearch
         };
         Object.assign(window, { indexedSearchParityTest: state });
+
+        state.begin(async (step) => {
+          await step('create notes', createNotes);
+          return null;
+        });
       },
       input: { folder: FOLDER, noteCount: NOTE_COUNT },
       vaultPath
     });
+    await awaitJob();
+    await pollInObsidian({
+      intervalInMilliseconds: JOB_POLL_INTERVAL_IN_MILLISECONDS,
+      poll: ({ app }) => app.vault.getMarkdownFiles().every((file) => app.metadataCache.getFileCache(file)),
+      timeoutInMilliseconds: JOB_TIMEOUT_IN_MILLISECONDS,
+      timeoutMessage: 'while waiting for the metadata cache of the parity notes',
+      until: (isCached) => isCached,
+      vaultPath
+    });
     await evalInObsidian({
-      async callback({ app, lib: { waitUntil }, pluginId }) {
-        await waitUntil({
-          predicate: () => app.vault.getMarkdownFiles().every((file) => app.metadataCache.getFileCache(file)),
-          timeoutInMilliseconds: 20_000
-        });
-        const plugin = app.plugins.getPlugin(pluginId) as IndexPlugin | null;
-        if (!plugin) {
-          throw new Error('Plugin not loaded');
+      callback({ app, pluginId }) {
+        const state = window.indexedSearchParityTest;
+        if (!state) {
+          throw new Error('The parity test state is missing');
         }
-        await plugin.trigramIndexComponent.whenIdle();
+        state.begin(async (step) => {
+          const plugin = app.plugins.getPlugin(pluginId) as IndexPlugin | null;
+          if (!plugin) {
+            throw new Error('Plugin not loaded');
+          }
+          await step('index whenIdle', () => plugin.trigramIndexComponent.whenIdle());
+          return null;
+        });
       },
       input: { pluginId: PLUGIN_ID },
       vaultPath
     });
-  });
+    await awaitJob();
+  }, CASE_TIMEOUT_IN_MILLISECONDS);
+
+  /**
+   * Polls the running job from Node until it ends.
+   *
+   * @returns The job's result.
+   */
+  async function awaitJob(): Promise<ParityJobResult> {
+    let job: ParityJob;
+    try {
+      job = await pollInObsidian({
+        intervalInMilliseconds: JOB_POLL_INTERVAL_IN_MILLISECONDS,
+        poll: () => window.indexedSearchParityTest?.readJob() ?? { error: 'The parity test state is missing', isDone: true, result: null, steps: [] },
+        timeoutInMilliseconds: JOB_TIMEOUT_IN_MILLISECONDS,
+        until: (polled) => polled.isDone,
+        vaultPath
+      });
+    } catch (error) {
+      const running = await evalInObsidian({
+        callback: () => window.indexedSearchParityTest?.readJob().steps ?? [],
+        vaultPath
+      });
+      throw new Error(`The parity job did not end; steps done so far: ${formatSteps(running)}`, { cause: error });
+    }
+    if (job.error !== null) {
+      throw new Error(`${job.error}; steps: ${formatSteps(job.steps)}`);
+    }
+    return job.result;
+  }
+
+  /**
+   * Polls a job that returns a search run.
+   *
+   * @returns The search run.
+   */
+  async function awaitSearchRun(): Promise<SearchRun> {
+    const result = await awaitJob();
+    if (result === null || typeof result === 'boolean') {
+      throw new Error('The parity job returned no search run');
+    }
+    return result;
+  }
 
   afterAll(async () => {
     await evalInObsidian({
@@ -279,38 +410,43 @@ describe('core Search parity with the plugin on and off', () => {
 
   it.each(QUERIES)('returns core\'s own results for $query', async ({ after, isNarrowable, query }) => {
     const input = { pluginId: PLUGIN_ID, previousQuery: after ?? RESET_QUERY, query };
-    // Two calls, not one: four full scans and a re-enable in one call outran the 30 s per-call cap on a loaded machine.
-    const plain = await evalInObsidian({
-      async callback({ app, pluginId, previousQuery, query: searchQuery }) {
+    await evalInObsidian({
+      callback({ app, pluginId, previousQuery, query: searchQuery }) {
         const state = window.indexedSearchParityTest;
         if (!state) {
           throw new Error('The parity test state is missing');
         }
-        await app.plugins.disablePlugin(pluginId);
-        await state.runSearch(previousQuery);
-        return state.runSearch(searchQuery);
+        state.begin(async (step) => {
+          await step('disable', () => app.plugins.disablePlugin(pluginId));
+          await step('plain previous search', () => state.runSearch(previousQuery));
+          return step('plain search', () => state.runSearch(searchQuery));
+        });
       },
       input,
       vaultPath
     });
-    const narrowed = await evalInObsidian({
-      async callback({ app, pluginId, previousQuery, query: searchQuery }) {
+    const plain = await awaitSearchRun();
+    await evalInObsidian({
+      callback({ app, pluginId, previousQuery, query: searchQuery }) {
         const state = window.indexedSearchParityTest;
         if (!state) {
           throw new Error('The parity test state is missing');
         }
-        await app.plugins.enablePlugin(pluginId);
-        const plugin = app.plugins.getPlugin(pluginId) as IndexPlugin | null;
-        if (!plugin) {
-          throw new Error('Plugin not loaded');
-        }
-        await plugin.trigramIndexComponent.whenIdle();
-        await state.runSearch(previousQuery);
-        return state.runSearch(searchQuery);
+        state.begin(async (step) => {
+          await step('enable', () => app.plugins.enablePlugin(pluginId));
+          const plugin = app.plugins.getPlugin(pluginId) as IndexPlugin | null;
+          if (!plugin) {
+            throw new Error('Plugin not loaded');
+          }
+          await step('index whenIdle', () => plugin.trigramIndexComponent.whenIdle());
+          await step('narrowed previous search', () => state.runSearch(previousQuery));
+          return step('narrowed search', () => state.runSearch(searchQuery));
+        });
       },
       input,
       vaultPath
     });
+    const narrowed = await awaitSearchRun();
     const result = { narrowed, plain };
 
     expect(result.plain.paths.length).toBeGreaterThan(0);
@@ -321,44 +457,58 @@ describe('core Search parity with the plugin on and off', () => {
 
     expect(result.plain.reads).toBeGreaterThan(NOTE_COUNT);
     expect(result.narrowed.reads).toBeLessThan(result.plain.reads / 2);
-  });
+  }, CASE_TIMEOUT_IN_MILLISECONDS);
 
   it('finds a note edited to match while the narrowed scan runs', async () => {
-    const isResult = await evalInObsidian({
-      async callback({ app, folder, lib: { waitUntil } }) {
+    await evalInObsidian({
+      callback({ app, folder, lib: { waitUntil } }) {
         const state = window.indexedSearchParityTest;
         if (!state) {
           throw new Error('The parity test state is missing');
         }
-        const path = `${folder}/note-1.md`;
-        const file = app.vault.getFileByPath(path);
-        if (!file) {
-          throw new Error('The edited note is missing');
-        }
-        const original = await app.vault.read(file);
-        try {
-          await state.runSearch('quillwort', async () => {
-            await app.vault.modify(file, `${original}\nNow with quillwort.`);
-          });
-          const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
-          function isShown(): boolean {
-            return Array.from(view?.dom.resultDomLookup.keys() ?? [], (resultFile) => resultFile.path).includes(path);
+        state.begin(async (step) => {
+          const path = `${folder}/note-1.md`;
+          const file = app.vault.getFileByPath(path);
+          if (!file) {
+            throw new Error('The edited note is missing');
           }
-          // Core queues the edited note again once its metadata is recomputed, which may be after the first pass.
+          const original = await app.vault.read(file);
           try {
-            await waitUntil({ predicate: isShown, timeoutInMilliseconds: 5000 });
-          } catch {
-            return false;
+            await step('search while editing', () =>
+              state.runSearch('quillwort', async () => {
+                await app.vault.modify(file, `${original}\nNow with quillwort.`);
+              }));
+            const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
+            function isShown(): boolean {
+              return Array.from(view?.dom.resultDomLookup.keys() ?? [], (resultFile) => resultFile.path).includes(path);
+            }
+            // Core queues the edited note again once its metadata is recomputed, which may be after the first pass.
+            try {
+              await step('wait for the edited note', () => waitUntil({ predicate: isShown, timeoutInMilliseconds: 5000 }));
+            } catch {
+              return false;
+            }
+            return isShown();
+          } finally {
+            await app.vault.modify(file, original);
           }
-          return isShown();
-        } finally {
-          await app.vault.modify(file, original);
-        }
+        });
       },
       input: { folder: FOLDER },
       vaultPath
     });
+    const shown = await awaitJob();
 
-    expect(isResult).toBe(true);
-  });
+    expect(shown).toBe(true);
+  }, CASE_TIMEOUT_IN_MILLISECONDS);
 });
+
+/**
+ * Formats a job's step timings for an error message.
+ *
+ * @param steps - The steps done.
+ * @returns One line naming each step and its duration.
+ */
+function formatSteps(steps: readonly ParityStep[]): string {
+  return steps.length === 0 ? 'none' : steps.map(({ milliseconds, name }) => `${name} ${String(milliseconds)} ms`).join(', ');
+}
