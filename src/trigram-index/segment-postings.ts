@@ -55,6 +55,13 @@ export interface SegmentPostingsConstructorParams {
   readonly segmentSize: number;
 }
 
+/**
+ * An `ArrayBuffer` with ES2024's `transfer`, which a platform before it lacks.
+ */
+interface ResizableBuffer extends ArrayBuffer {
+  readonly transfer?: (newByteLength: number) => ArrayBuffer;
+}
+
 const GROUP_STEPS_PER_PAUSE = 4096;
 const GROWTH_FACTOR = 2;
 const INITIAL_DENSE_CAPACITY = 4096;
@@ -200,6 +207,11 @@ export class SegmentPostings {
   }
 
   private copyPairs(capacity: number, isWide: boolean): Float64Array | Uint32Array {
+    const buffer = this.pairs.buffer as ResizableBuffer;
+    if (!isWide && this.pairs instanceof Uint32Array && typeof buffer.transfer === 'function') {
+      // The old store is freed at once, not left for a full collection: a segment's pairs grow to tens of MiB.
+      return new Uint32Array(buffer.transfer(capacity * Uint32Array.BYTES_PER_ELEMENT));
+    }
     const copy = isWide ? new Float64Array(capacity) : new Uint32Array(capacity);
     copy.set(this.pairs.subarray(0, this.pairCount));
     return copy;
