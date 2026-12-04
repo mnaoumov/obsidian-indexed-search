@@ -69,7 +69,9 @@ describe('core Search with the plugin on the 37,000-note corpus', () => {
     });
     await evalInObsidian({
       async callback({ app, pluginId }) {
-        if (!app.plugins.enabledPlugins.has(pluginId)) {
+        // The engine benchmark disables the plugin without saving, which leaves it in `enabledPlugins`, so ask
+        // Whether it is loaded instead.
+        if (!app.plugins.getPlugin(pluginId)) {
           await app.plugins.enablePlugin(pluginId);
         }
         const plugin = app.plugins.getPlugin(pluginId) as IndexPlugin | null;
