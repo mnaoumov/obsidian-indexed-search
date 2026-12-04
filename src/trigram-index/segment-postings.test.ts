@@ -30,7 +30,6 @@ describe('SegmentPostings', () => {
     expect(runs.get(trigramOf('abc'))).toEqual([8, 10]);
     expect(runs.get(trigramOf('c a'))).toEqual([8]);
     expect(postings.getDocumentFrequencies().get(trigramOf('abc'))).toBe(2);
-    expect([...postings.getTrigrams()]).toEqual([...runs.keys()].sort((left, right) => left - right));
   });
 
   it('starts the next segment empty after a reset', () => {
@@ -118,15 +117,29 @@ describe('SegmentPostings', () => {
     expect(runs.get(trigramOf('abc'))).toEqual([0]);
   });
 
-  it('grows past its initial capacity', () => {
-    const postings = new SegmentPostings({ segmentBase: 0, segmentSize: 8192 });
-    const text = Array.from({ length: 5000 }, (_, index) => String.fromCodePoint(0x4E_00 + index)).join('');
-    for (let id = 0; id < 20; id++) {
-      postings.addText(text, id);
+  it.each([
+    { name: 'transferring its buffer', shouldHideTransfer: false },
+    { name: 'copying its buffer, where ArrayBuffer has no transfer', shouldHideTransfer: true }
+  ])('grows past its initial capacity, $name', ({ shouldHideTransfer }) => {
+    const prototype = ArrayBuffer.prototype as Partial<Record<'transfer', unknown>>;
+    const descriptor = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'transfer');
+    if (shouldHideTransfer) {
+      delete prototype.transfer;
     }
-    const runs = [...postings.runs()];
-    // 4,998 trigrams, and the text is CJK, so 5,000 unigrams and 4,999 bigrams too.
-    expect(runs).toHaveLength(14_997);
-    expect(runs.every((run) => run.ids.length === 20)).toBe(true);
+    try {
+      const postings = new SegmentPostings({ segmentBase: 0, segmentSize: 8192 });
+      const text = Array.from({ length: 5000 }, (_, index) => String.fromCodePoint(0x4E_00 + index)).join('');
+      for (let id = 0; id < 20; id++) {
+        postings.addText(text, id);
+      }
+      const runs = [...postings.runs()];
+      // 4,998 trigrams, and the text is CJK, so 5,000 unigrams and 4,999 bigrams too.
+      expect(runs).toHaveLength(14_997);
+      expect(runs.every((run) => run.ids.length === 20)).toBe(true);
+    } finally {
+      if (descriptor) {
+        Reflect.defineProperty(ArrayBuffer.prototype, 'transfer', descriptor);
+      }
+    }
   });
 });

@@ -96,7 +96,9 @@ class FakeVault {
 
 // It replays the whole run once per write, which takes a few seconds on a loaded machine.
 const KILL_TEST_TIMEOUT_IN_MILLISECONDS = 60_000;
-const SMALL_SEGMENT: IndexOptions = { minCommonFiles: 1_000_000, readConcurrency: 2, segmentSize: 4, writeBatchSize: 3 };
+// Every list gets a record of its own, so the record paths are exercised; INLINE_SEGMENT keeps short ones inline.
+const SMALL_SEGMENT: IndexOptions = { inlinePostingBytes: 0, minCommonFiles: 1_000_000, readConcurrency: 2, segmentSize: 4, writeBatchSize: 3 };
+const INLINE_SEGMENT: IndexOptions = { ...SMALL_SEGMENT, inlinePostingBytes: 2 };
 
 async function candidatePaths(index: TrigramIndex, vault: FakeVault, term: string): Promise<string[]> {
   const files = await index.selectCandidates(vault.list(), literalQuery(term));
@@ -510,7 +512,8 @@ describe('TrigramIndex', () => {
 
   it.each([
     { name: 'in the journal', options: SMALL_SEGMENT },
-    { name: 'folded into segments', options: { ...SMALL_SEGMENT, journalLimit: 1 } }
+    { name: 'folded into segments', options: { ...SMALL_SEGMENT, journalLimit: 1 } },
+    { name: 'in the journal, short lists inline', options: INLINE_SEGMENT }
   ])('never misses a match, whichever write a kill interrupts (file records $name)', async ({ options }) => {
     const terms = ['quillwort', 'harbour', 'журавлина', 'again', 'note'];
     let writeCount = Infinity;
@@ -605,7 +608,113 @@ describe('TrigramIndex', () => {
     expect(await candidatePaths(index, vault, 'quillwort')).toEqual(['f.md']);
   });
 
-  it('writes no trigram list for a segment that gains no new trigram', async () => {
+  it('keeps a short list inline, and moves it to a record of its own once it outgrows the limit', async () => {
+    const factory = new IDBFactory();
+    const vault = new FakeVault({
+      'a.md': 'Nothing to see.',
+      'b.md': 'still nothing',
+      'c.md': 'nothing again',
+      'd.md': 'nothing more',
+      'e.md': 'quillwort again'
+    });
+    const first = await openHarness(factory, INLINE_SEGMENT);
+    await first.index.sync(vault.list(), vault.read);
+    const recordKey = `p:${packedTrigramKey('QUI')}:1`;
+    expect(await storedKeys(first.postingsStore)).not.toContain(recordKey);
+
+    vault.write('f.md', 'more quillwort');
+    await first.index.update(vault.list(), vault.read);
+    expect(await storedKeys(first.postingsStore)).not.toContain(recordKey);
+    expect(await candidatePaths(first.index, vault, 'quillwort')).toEqual(['e.md', 'f.md']);
+
+    vault.write('g.md', 'quillwort once more');
+    await first.index.update(vault.list(), vault.read);
+    expect(await storedKeys(first.postingsStore)).toContain(recordKey);
+    expect(await candidatePaths(first.index, vault, 'quillwort')).toEqual(['e.md', 'f.md', 'g.md']);
+    first.index.close();
+
+    const second = await openHarness(factory, INLINE_SEGMENT);
+    expect(second.logs).toEqual([]);
+    expect(await candidatePaths(second.index, vault, 'quillwort')).toEqual(['e.md', 'f.md', 'g.md']);
+    expect(await candidatePaths(second.index, vault, 'nothing')).toEqual(vault.matching('nothing'));
+  });
+
+  it('treats an inline list that does not decode as every file of its segment, then rebuilds that segment', async () => {
+    const factory = new IDBFactory();
+    const vault = sampleVault();
+    const first = await openHarness(factory, INLINE_SEGMENT);
+    await first.index.sync(vault.list(), vault.read);
+    await first.postingsStore.set('t:0', {
+      inline: new Float64Array([Number.parseInt(packedTrigramKey('QUI'), 36)]),
+      inlineBytes: new Uint8Array([0x80]),
+      inlineEnds: new Uint32Array([1]),
+      records: new Float64Array(0)
+    });
+    first.index.close();
+
+    const second = await openHarness(factory, INLINE_SEGMENT);
+    expect(await candidatePaths(second.index, vault, 'quillwort')).toEqual(['a.md', 'b.md', 'c.md', 'd.md', 'e.md']);
+    await second.index.idle();
+    expect(second.logs.some((line) => line.includes(`inline posting list p:${packedTrigramKey('QUI')}:0 is damaged`))).toBe(true);
+    await second.index.maintain(vault.read, vault.stat);
+    expect(await candidatePaths(second.index, vault, 'quillwort')).toEqual(['a.md', 'e.md']);
+  });
+
+  it.each([
+    { name: 'is not an object', value: 'garbage' },
+    {
+      name: 'has unsorted inline trigrams',
+      value: { inline: new Float64Array([2, 1]), inlineBytes: new Uint8Array([0, 0]), inlineEnds: new Uint32Array([1, 2]), records: new Float64Array(0) }
+    },
+    { name: 'has untyped ends', value: { inline: new Float64Array([1]), inlineBytes: new Uint8Array([0]), inlineEnds: [1], records: new Float64Array(0) } },
+    {
+      name: 'has fewer ends than inline trigrams',
+      value: { inline: new Float64Array([1, 2]), inlineBytes: new Uint8Array([0]), inlineEnds: new Uint32Array([1]), records: new Float64Array(0) }
+    },
+    {
+      name: 'has an empty inline list',
+      value: { inline: new Float64Array([1, 2]), inlineBytes: new Uint8Array([0]), inlineEnds: new Uint32Array([1, 1]), records: new Float64Array(0) }
+    },
+    {
+      name: 'has inline bytes past the last list',
+      value: { inline: new Float64Array([1]), inlineBytes: new Uint8Array([0, 0]), inlineEnds: new Uint32Array([1]), records: new Float64Array(0) }
+    },
+    {
+      name: 'names a trigram both inline and as a record',
+      value: { inline: new Float64Array([1]), inlineBytes: new Uint8Array([0]), inlineEnds: new Uint32Array([1]), records: new Float64Array([1]) }
+    }
+  ])('treats a segment trigram record that $name as every file of its segment after a restart', async ({ value }) => {
+    const factory = new IDBFactory();
+    const vault = sampleVault();
+    const first = await openHarness(factory, INLINE_SEGMENT);
+    await first.index.sync(vault.list(), vault.read);
+    await first.postingsStore.set('t:1', value);
+    first.index.close();
+
+    const second = await openHarness(factory, INLINE_SEGMENT);
+    expect(second.logs.some((line) => line.includes('segment 1'))).toBe(true);
+    expect(await candidatePaths(second.index, vault, 'quillwort')).toEqual(['a.md', 'e.md', 'f.md', 'g.md', 'h.md']);
+  });
+
+  it('writes a fresh list for a trigram whose named posting record is missing', async () => {
+    const vault = new FakeVault({
+      'a.md': 'Nothing to see.',
+      'b.md': 'still nothing',
+      'c.md': 'nothing again',
+      'd.md': 'nothing more',
+      'e.md': 'quillwort again'
+    });
+    const { index, postingsStore } = await openHarness(new IDBFactory());
+    await index.sync(vault.list(), vault.read);
+    await postingsStore.delete(`p:${packedTrigramKey('QUI')}:1`);
+
+    vault.write('f.md', 'more quillwort');
+    await index.update(vault.list(), vault.read);
+
+    expect(await candidatePaths(index, vault, 'quillwort')).toEqual(['f.md']);
+  });
+
+  it('writes no trigram record for a segment whose update only extends its posting records', async () => {
     const vault = new FakeVault({
       'a.md': 'Nothing to see.',
       'b.md': 'still nothing',

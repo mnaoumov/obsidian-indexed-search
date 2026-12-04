@@ -9,6 +9,15 @@ import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
 import type { TrigramQuery } from './trigram-query.ts';
 
 /**
+ * The typed arrays {@link isTypedArray} tells apart, by their tag.
+ */
+interface TypedArrayKinds {
+  readonly Float64Array: Float64Array;
+  readonly Uint32Array: Uint32Array;
+  readonly Uint8Array: Uint8Array;
+}
+
+/**
  * A varint byte carries seven payload bits; this bit set means another byte follows.
  */
 const VARINT_CONTINUATION = 0x80;
@@ -239,10 +248,10 @@ export function intersect(left: Uint32Array, right: Uint32Array): Uint32Array {
  * @param kind - The typed array's constructor name.
  * @returns Whether it is one.
  */
-export function isTypedArray<TKind extends 'Float64Array' | 'Uint8Array'>(
+export function isTypedArray<TKind extends keyof TypedArrayKinds>(
   value: unknown,
   kind: TKind
-): value is TKind extends 'Float64Array' ? Float64Array : Uint8Array {
+): value is TypedArrayKinds[TKind] {
   return ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === `[object ${kind}]`;
 }
 
