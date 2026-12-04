@@ -30,7 +30,6 @@ describe('SegmentPostings', () => {
     expect(runs.get(trigramOf('abc'))).toEqual([8, 10]);
     expect(runs.get(trigramOf('c a'))).toEqual([8]);
     expect(postings.getDocumentFrequencies().get(trigramOf('abc'))).toBe(2);
-    expect([...postings.getTrigrams()]).toEqual([...runs.keys()].sort((left, right) => left - right));
   });
 
   it('starts the next segment empty after a reset', () => {

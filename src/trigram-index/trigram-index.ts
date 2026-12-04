@@ -4,15 +4,17 @@
  * The persistent trigram index: which files can contain which trigrams, kept in IndexedDB outside the heap.
  *
  * Every file gets an integer id. Ids are handed out in ascending order and never reused, and they are grouped
- * into segments of `segmentSize`. The postings of one trigram in one segment are one record of delta varints, so
- * a query reads one record per trigram per segment and never loads anything else.
+ * into segments of `segmentSize`. The postings of one trigram in one segment are delta varints: a short list sits
+ * inline in the segment's trigram record, which the index keeps in memory, and a longer one is a record of its own,
+ * so a query reads at most one record per trigram per segment and never loads anything else.
  *
  * A changed file is indexed again under a NEW id at the end; its old id dies the moment the file's record names
  * the new one. A dead id maps to no path, so whatever postings still name it can only ever add nothing. That makes
- * every write crash-safe by ordering alone: ids are reserved in the metadata first, postings are written next and
- * the file records last. A kill at any point leaves postings for ids nobody names, never a file recorded as
- * indexed without its postings. A segment whose trigram list is missing or damaged counts every one of its files
- * as a candidate until it is rebuilt from its files.
+ * every write crash-safe by ordering alone: ids are reserved in the metadata first, the posting records are written
+ * next, then the segment's trigram record that names them and holds the inline lists, and the file records last. A
+ * kill at any point leaves postings for ids nobody names, or records no trigram record names, never a file recorded
+ * as indexed without its postings. A segment whose trigram record is missing or damaged counts every one of its
+ * files as a candidate until it is rebuilt from its files.
  *
  * Every answer is a SUPERSET of the files that can match. An id the index wrongly includes costs a file read; one
  * it wrongly excluded would be a missing search result, so every uncertain case includes.
@@ -30,6 +32,7 @@ import type { TrigramQuery } from './trigram-query.ts';
 import { PostingCache } from './posting-cache.ts';
 import {
   decodeCheckedPostings,
+  decodePostings,
   encodePostings,
   evaluateQuery,
   isTypedArray,
@@ -86,6 +89,13 @@ export interface TrigramIndexConstructorParams {
    * The store of the metadata and the per-file records.
    */
   readonly filesStore: LocalDataStore;
+  /**
+   * A posting list of at most this many encoded bytes is kept inline in its segment's trigram record instead of a
+   * record of its own.
+   *
+   * @default 32
+   */
+  readonly inlinePostingBytes?: number;
   /**
    * How many per-path file records may wait in the journal before they are folded into the packed record of
    * each segment. A restart reads every one of them, so the bound keeps it a handful of reads.
@@ -163,6 +173,30 @@ interface IndexedText {
   readonly path: string;
 }
 
+/**
+ * One segment's trigrams, as its `t:<segment>` record holds them and as the index keeps them in memory. A short
+ * posting list is stored inline here rather than as a record of its own: every record put leaves garbage outside
+ * the JS heap that only a full collection frees, and most lists are a few bytes.
+ */
+interface SegmentTrigrams {
+  /**
+   * The trigrams whose posting list is inline, ascending.
+   */
+  readonly inline: Float64Array;
+  /**
+   * The inline posting lists, concatenated in the order of {@link inline}.
+   */
+  readonly inlineBytes: Uint8Array;
+  /**
+   * Where each inline list ends in {@link inlineBytes}; it starts where the previous one ends.
+   */
+  readonly inlineEnds: Uint32Array;
+  /**
+   * The trigrams whose posting list is a `p:` record of its own, ascending.
+   */
+  readonly records: Float64Array;
+}
+
 interface StoredMeta {
   readonly commonTrigrams: Float64Array;
   readonly nextId: number;
@@ -196,8 +230,17 @@ const FILE_KEY_PREFIX = 'f:';
 const HALF_DIVISOR = 2;
 const KEY_RADIX = 36;
 const META_KEY = 'meta';
+// A list of up to 32 bytes is 81% of the records on the 37,000-note corpus (2026-12-04).
+const DEFAULT_INLINE_POSTING_BYTES = 32;
+const EMPTY_SEGMENT_TRIGRAMS: SegmentTrigrams = {
+  inline: new Float64Array(0),
+  inlineBytes: new Uint8Array(0),
+  inlineEnds: new Uint32Array(0),
+  records: new Float64Array(0)
+};
 // Version 2 adds the CJK short grams (`short-grams.ts`): a version 1 index lacks them, so it must not be read.
-const SCHEMA_VERSION = 2;
+// Version 3 keeps short posting lists inline in the segment's trigram record.
+const SCHEMA_VERSION = 3;
 const SEGMENT_FILES_KEY_PREFIX = 's:';
 
 /**
@@ -212,6 +255,7 @@ export class TrigramIndex {
   private readonly dirtySegments = new Set<number>();
   private readonly entries = new Map<string, FileEntry>();
   private readonly filesStore: LocalDataStore;
+  private readonly inlinePostingBytes: number;
   private isClosed = false;
   private readonly journalLimit: number;
   private readonly journalPaths = new Set<string>();
@@ -227,7 +271,7 @@ export class TrigramIndex {
   private postingsVersion = 0;
   private readonly readConcurrency: number;
   private readonly segmentSize: number;
-  private readonly segmentTrigrams: (Float64Array | null)[] = [];
+  private readonly segmentTrigrams: (null | SegmentTrigrams)[] = [];
   private readonly sliceMilliseconds: number;
   private sliceStart = 0;
   private tail: Promise<unknown> = noopAsync();
@@ -242,6 +286,7 @@ export class TrigramIndex {
     this.commonShare = params.commonShare ?? DEFAULT_COMMON_SHARE;
     this.compactShare = params.compactShare ?? DEFAULT_COMPACT_SHARE;
     this.filesStore = params.filesStore;
+    this.inlinePostingBytes = params.inlinePostingBytes ?? DEFAULT_INLINE_POSTING_BYTES;
     this.journalLimit = params.journalLimit ?? DEFAULT_JOURNAL_LIMIT;
     this.log = params.log;
     this.minCommonFiles = params.minCommonFiles ?? DEFAULT_MIN_COMMON_FILES;
@@ -483,42 +528,74 @@ export class TrigramIndex {
     });
   }
 
+  /**
+   * Adds a segment's new postings: a short list goes inline into the segment's trigram record, a long one into its
+   * own record, read and extended when the trigram already has one. The trigram record is written after every
+   * posting record and before the file records, so it names only records that are complete, and an inline list
+   * never holds an id whose file is not recorded yet.
+   *
+   * @param segment - The segment.
+   * @param postings - The segment's new postings.
+   * @param isNewSegment - Whether the segment held nothing before.
+   * @returns A promise that resolves once the postings and the trigram record are written.
+   */
   private async appendPostings(segment: number, postings: SegmentPostings, isNewSegment: boolean): Promise<void> {
     const segmentBase = segment * this.segmentSize;
-    const flush = async (batch: readonly SegmentPostingRun[]): Promise<void> => {
-      const entries = await Promise.all(batch.map(async (run): Promise<[string, Uint8Array]> => {
+    const existing = isNewSegment ? EMPTY_SEGMENT_TRIGRAMS : this.segmentTrigrams[segment];
+    if (!existing) {
+      // An unknown list stays unknown: writing a partial one would claim the segment holds nothing else.
+      this.segmentTrigrams[segment] = null;
+      this.damagedSegments.add(segment);
+      return;
+    }
+    const inline = toInlineMap(existing);
+    const records = new Set(existing.records);
+    let isChanged = isNewSegment;
+    let batch: SegmentPostingRun[] = [];
+    let batchIds = 0;
+    const flush = async (runs: readonly SegmentPostingRun[]): Promise<void> => {
+      const entries = await Promise.all(runs.map(async (run): Promise<[string, Uint8Array]> => {
         const key = toPostingKey(run.trigram, segment);
-        if (isNewSegment) {
-          return [key, encodePostings(run.ids, segmentBase)];
+        if (!hasTrigram(existing.records, run.trigram)) {
+          return [key, ensureNonNullable(inline.get(run.trigram))];
         }
         const stored = await this.postingsStore.get(key);
         if (stored === undefined) {
           return [key, encodePostings(run.ids, segmentBase)];
         }
-        const existing = decodeCheckedPostings({ bytes: stored, maxExclusive: segmentBase + this.segmentSize, min: segmentBase });
-        if (existing === null || !isTypedArray(stored, 'Uint8Array')) {
+        const storedIds = decodeCheckedPostings({ bytes: stored, maxExclusive: segmentBase + this.segmentSize, min: segmentBase });
+        if (storedIds === null || !isTypedArray(stored, 'Uint8Array')) {
           await this.markDamaged(segment, `posting record ${key}`);
           return [key, encodePostings(run.ids, segmentBase)];
         }
         // Every new id is above every stored one, so the new deltas simply continue the stored list.
-        const appended = encodePostings(run.ids, existing.at(-1) ?? segmentBase);
-        const merged = new Uint8Array(stored.length + appended.length);
-        merged.set(stored);
-        merged.set(appended, stored.length);
-        return [key, merged];
+        return [key, concatBytes(stored, encodePostings(run.ids, storedIds.at(-1) ?? segmentBase))];
       }));
+      for (const run of runs) {
+        inline.delete(run.trigram);
+      }
       await this.postingsStore.commit({ entries });
       this.invalidatePostings();
     };
     await postings.group(this.pause);
-    let batch: SegmentPostingRun[] = [];
-    let batchIds = 0;
     for (const run of postings.runs()) {
       if (this.commonTrigrams.has(run.trigram)) {
         continue;
       }
       // Taking a run sorts its ids, and encoding it is work too.
       await this.yieldWhenBusy();
+      if (!records.has(run.trigram)) {
+        // Every new id is above every stored one, so the new deltas simply continue an inline list.
+        const stored = inline.get(run.trigram);
+        const bytes = stored ? concatBytes(stored, encodePostings(run.ids, lastPostingId(stored, segmentBase))) : encodePostings(run.ids, segmentBase);
+        isChanged = true;
+        inline.set(run.trigram, bytes);
+        if (bytes.length <= this.inlinePostingBytes) {
+          continue;
+        }
+        // Too long to stay inline: the whole list moves to a record of its own.
+        records.add(run.trigram);
+      }
       batch.push(run);
       batchIds += run.ids.length;
       if (batch.length < this.writeBatchSize && batchIds < this.writeBatchIds) {
@@ -532,6 +609,14 @@ export class TrigramIndex {
     if (batch.length > 0) {
       await flush(batch);
     }
+    // A damaged posting record found on the way leaves the segment unknown, and its trigram record deleted.
+    if (!isChanged || this.segmentTrigrams[segment] === null) {
+      return;
+    }
+    const packed = packSegmentTrigrams(inline, records);
+    await this.postingsStore.set(toSegmentKey(segment), packed);
+    this.segmentTrigrams[segment] = packed;
+    this.invalidatePostings();
   }
 
   /**
@@ -740,9 +825,7 @@ export class TrigramIndex {
       }
       await this.findCommonTrigrams(frequencies, processedCount, segment);
 
-      const isNewSegment = firstId === segmentBase;
-      await this.saveSegmentTrigrams(segment, postings, isNewSegment);
-      await this.appendPostings(segment, postings, isNewSegment);
+      await this.appendPostings(segment, postings, firstId === segmentBase);
       await this.saveEntries(indexed);
     }
   }
@@ -848,8 +931,9 @@ export class TrigramIndex {
       this.compactedDeadCounts[segment] = isNonNegativeInteger(count) ? count : 0;
     }
     for (const [segment, list] of lists.entries()) {
-      if (isSortedTrigramList(list)) {
-        this.segmentTrigrams[segment] = list;
+      const trigrams = parseSegmentTrigrams(list);
+      if (trigrams) {
+        this.segmentTrigrams[segment] = trigrams;
       } else {
         this.segmentTrigrams[segment] = null;
         this.damagedSegments.add(segment);
@@ -876,12 +960,20 @@ export class TrigramIndex {
 
   private async readPostings(trigram: number, segment: number, unknownSegments: Set<number>): Promise<Uint32Array> {
     const trigrams = this.segmentTrigrams[segment];
-    if (!trigrams || !hasTrigram(trigrams, trigram)) {
+    if (!trigrams) {
       return new Uint32Array(0);
     }
     const segmentBase = segment * this.segmentSize;
     const key = toPostingKey(trigram, segment);
-    const stored = await this.postingsStore.get(key);
+    let stored: unknown;
+    let what = `posting record ${key}`;
+    const inlineIndex = findTrigram(trigrams.inline, trigram);
+    if (inlineIndex >= 0) {
+      stored = getInlineBytes(trigrams, inlineIndex);
+      what = `inline posting list ${key}`;
+    } else if (hasTrigram(trigrams.records, trigram)) {
+      stored = await this.postingsStore.get(key);
+    }
     if (stored === undefined) {
       return new Uint32Array(0);
     }
@@ -890,7 +982,7 @@ export class TrigramIndex {
       unknownSegments.add(segment);
       await this.enqueue(async () => {
         if (this.segmentTrigrams[segment] !== null) {
-          await this.markDamaged(segment, `posting record ${key}`);
+          await this.markDamaged(segment, what);
         }
       });
       return new Uint32Array(0);
@@ -941,7 +1033,8 @@ export class TrigramIndex {
     await this.removeEntries(stale);
 
     const oldTrigrams = this.segmentTrigrams[segment];
-    const newTrigrams = postings.getTrigrams().filter((trigram) => !this.commonTrigrams.has(trigram));
+    const inline = new Map<number, Uint8Array>();
+    const records: number[] = [];
     let entries: [string, Uint8Array][] = [];
     await postings.group(this.pause);
     for (const run of postings.runs()) {
@@ -949,7 +1042,13 @@ export class TrigramIndex {
       if (this.commonTrigrams.has(run.trigram)) {
         continue;
       }
-      entries.push([toPostingKey(run.trigram, segment), encodePostings(run.ids, segmentBase)]);
+      const bytes = encodePostings(run.ids, segmentBase);
+      if (bytes.length <= this.inlinePostingBytes) {
+        inline.set(run.trigram, bytes);
+        continue;
+      }
+      records.push(run.trigram);
+      entries.push([toPostingKey(run.trigram, segment), bytes]);
       if (entries.length !== this.writeBatchSize) {
         continue;
       }
@@ -959,12 +1058,15 @@ export class TrigramIndex {
     }
     await this.postingsStore.commit({ entries });
     this.invalidatePostings();
-    if (oldTrigrams) {
-      const removedKeys = [...oldTrigrams].filter((trigram) => !hasTrigram(newTrigrams, trigram)).map((trigram) => toPostingKey(trigram, segment));
-      await this.commitRemovals(this.postingsStore, removedKeys);
-    }
+    // The new trigram record goes first: until it is written, the old one may still name a record deleted below.
+    const newTrigrams = packSegmentTrigrams(inline, records);
     await this.postingsStore.set(toSegmentKey(segment), newTrigrams);
     this.segmentTrigrams[segment] = newTrigrams;
+    this.invalidatePostings();
+    if (oldTrigrams) {
+      const removedKeys = [...oldTrigrams.records].filter((trigram) => !hasTrigram(newTrigrams.records, trigram)).map((trigram) => toPostingKey(trigram, segment));
+      await this.commitRemovals(this.postingsStore, removedKeys);
+    }
     this.damagedSegments.delete(segment);
     const deadCount = this.getDeadCount(segment);
     await this.postingsStore.set(toCompactedKey(segment), deadCount);
@@ -1011,27 +1113,6 @@ export class TrigramIndex {
     await this.filesStore.set(META_KEY, meta);
   }
 
-  private async saveSegmentTrigrams(segment: number, postings: SegmentPostings, isNewSegment: boolean): Promise<void> {
-    const existing = isNewSegment ? new Float64Array(0) : this.segmentTrigrams[segment];
-    if (existing === null || existing === undefined) {
-      // An unknown list stays unknown: writing a partial one would claim the segment holds nothing else.
-      this.segmentTrigrams[segment] = null;
-      this.damagedSegments.add(segment);
-      return;
-    }
-    const added = postings.getTrigrams().filter((trigram) => !this.commonTrigrams.has(trigram) && !hasTrigram(existing, trigram));
-    if (added.length === 0 && !isNewSegment) {
-      return;
-    }
-    const merged = new Float64Array(existing.length + added.length);
-    merged.set(existing);
-    merged.set(added, existing.length);
-    merged.sort();
-    // The list is written before the postings, so it always names at least every record the segment has.
-    await this.postingsStore.set(toSegmentKey(segment), merged);
-    this.segmentTrigrams[segment] = merged;
-  }
-
   /**
    * Gives the event loop a turn once this slice of work has run for {@link TrigramIndexConstructorParams.sliceMilliseconds}.
    *
@@ -1044,6 +1125,38 @@ export class TrigramIndex {
     await yieldToEventLoop();
     this.sliceStart = performance.now();
   }
+}
+
+function concatBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
+  const merged = new Uint8Array(left.length + right.length);
+  merged.set(left);
+  merged.set(right, left.length);
+  return merged;
+}
+
+/**
+ * Finds a trigram in an ascending list.
+ *
+ * @param trigrams - The ascending trigrams.
+ * @param trigram - The trigram to find.
+ * @returns Its index, or `-1` when it is not there.
+ */
+function findTrigram(trigrams: Float64Array, trigram: number): number {
+  let low = 0;
+  let high = trigrams.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / HALF_DIVISOR);
+    const value = ensureNonNullable(trigrams[middle]);
+    if (value === trigram) {
+      return middle;
+    }
+    if (value < trigram) {
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return -1;
 }
 
 /**
@@ -1069,22 +1182,13 @@ async function forEachConcurrently<T>(
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, work));
 }
 
+function getInlineBytes(trigrams: SegmentTrigrams, index: number): Uint8Array {
+  const start = index === 0 ? 0 : ensureNonNullable(trigrams.inlineEnds[index - 1]);
+  return trigrams.inlineBytes.subarray(start, trigrams.inlineEnds[index]);
+}
+
 function hasTrigram(trigrams: Float64Array, trigram: number): boolean {
-  let low = 0;
-  let high = trigrams.length - 1;
-  while (low <= high) {
-    const middle = Math.floor((low + high) / HALF_DIVISOR);
-    const value = ensureNonNullable(trigrams[middle]);
-    if (value === trigram) {
-      return true;
-    }
-    if (value < trigram) {
-      low = middle + 1;
-    } else {
-      high = middle - 1;
-    }
-  }
-  return false;
+  return findTrigram(trigrams, trigram) >= 0;
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
@@ -1101,6 +1205,34 @@ function isSortedTrigramList(value: unknown): value is Float64Array {
     }
   }
   return true;
+}
+
+/**
+ * Returns the last id of an encoded posting list; its bytes come from the index itself, so they decode.
+ *
+ * @param bytes - The encoded list.
+ * @param base - The id its first delta is relative to.
+ * @returns The last id.
+ */
+function lastPostingId(bytes: Uint8Array, base: number): number {
+  const ids = new Uint32Array(bytes.length);
+  const count = decodePostings({ base, bytes, offset: 0, target: ids });
+  return ensureNonNullable(ids[count - 1]);
+}
+
+function packSegmentTrigrams(inline: ReadonlyMap<number, Uint8Array>, records: Iterable<number>): SegmentTrigrams {
+  const inlineTrigrams = Float64Array.from(inline.keys()).sort();
+  const inlineEnds = new Uint32Array(inlineTrigrams.length);
+  let length = 0;
+  for (const [index, trigram] of inlineTrigrams.entries()) {
+    length += ensureNonNullable(inline.get(trigram)).length;
+    inlineEnds[index] = length;
+  }
+  const inlineBytes = new Uint8Array(length);
+  for (const [index, trigram] of inlineTrigrams.entries()) {
+    inlineBytes.set(ensureNonNullable(inline.get(trigram)), index === 0 ? 0 : ensureNonNullable(inlineEnds[index - 1]));
+  }
+  return { inline: inlineTrigrams, inlineBytes, inlineEnds, records: Float64Array.from(records).sort() };
 }
 
 function parseFileEntry(value: unknown, nextId: number): FileEntry | null {
@@ -1153,12 +1285,62 @@ function parseSegmentNumber(text: string): null | number {
   return isNonNegativeInteger(segment) && String(segment) === text ? segment : null;
 }
 
+/**
+ * Reads a segment's trigram record: both lists ascending and disjoint, and every inline list a non-empty slice.
+ * The lists' own bytes are checked when a query decodes them.
+ *
+ * @param value - The stored record.
+ * @returns The trigrams, or `null` when the record is missing or damaged.
+ */
+function parseSegmentTrigrams(value: unknown): null | SegmentTrigrams {
+  if (typeof value !== 'object' || value === null) {
+    return null;
+  }
+  const { inline, inlineBytes, inlineEnds, records } = value as Partial<Record<keyof SegmentTrigrams, unknown>>;
+  if (
+    !isSortedTrigramList(inline) || !isSortedTrigramList(records) || !isTypedArray(inlineBytes, 'Uint8Array')
+    || !isTypedArray(inlineEnds, 'Uint32Array') || inlineEnds.length !== inline.length
+  ) {
+    return null;
+  }
+  let previousEnd = 0;
+  for (const end of inlineEnds) {
+    if (end <= previousEnd) {
+      return null;
+    }
+    previousEnd = end;
+  }
+  if (previousEnd !== inlineBytes.length) {
+    return null;
+  }
+  for (const trigram of inline) {
+    if (hasTrigram(records, trigram)) {
+      return null;
+    }
+  }
+  return { inline, inlineBytes, inlineEnds, records };
+}
+
 function toCompactedKey(segment: number): string {
   return `d:${String(segment)}`;
 }
 
 function toFileKey(path: string): string {
   return `${FILE_KEY_PREFIX}${path}`;
+}
+
+/**
+ * Lists a segment's inline posting lists by trigram, as views into its record.
+ *
+ * @param trigrams - The segment's trigrams.
+ * @returns The inline lists.
+ */
+function toInlineMap(trigrams: SegmentTrigrams): Map<number, Uint8Array> {
+  const inline = new Map<number, Uint8Array>();
+  for (const [index, trigram] of trigrams.inline.entries()) {
+    inline.set(trigram, getInlineBytes(trigrams, index));
+  }
+  return inline;
 }
 
 function toPostingKey(trigram: number, segment: number): string {

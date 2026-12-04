@@ -133,15 +133,6 @@ export class SegmentPostings {
   }
 
   /**
-   * Returns every trigram seen, ascending.
-   *
-   * @returns The packed trigrams.
-   */
-  public getTrigrams(): Float64Array {
-    return Float64Array.from(this.trigramKeys).sort();
-  }
-
-  /**
    * Groups the pairs by trigram, giving the caller a turn every few thousand steps, so a segment's grouping never
    * holds the main thread in one piece. {@link runs} groups at once whatever this has not.
    *
