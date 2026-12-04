@@ -3,6 +3,7 @@ import type { TestProjectConfiguration } from 'vitest/config';
 
 import { defineObsidianPluginVitestConfig } from '@mnaoumov/obsidian-dev-toolkit/test-runners/vitest-config';
 import { fileURLToPath } from 'node:url';
+import { configDefaults } from 'vitest/config';
 
 /**
  * The demo-vault button suite. It drives a real desktop Obsidian like the desktop project, but opens a
@@ -47,6 +48,17 @@ const SCREENSHOT_STAGES_FILE = 'src/test-helpers/screenshot-stages.test.helper.t
  */
 const SCREENSHOT_AVD_NAME = 'obsidian_screenshots';
 
+/**
+ * The trigram index's memory budget suite, which runs as its own project, `integration-tests:desktop-performance-budget`,
+ * in its own Obsidian instance, before the other performance suites. Run after the engine benchmark in one shared
+ * renderer, it measured what the prototypes left behind rather than the plugin: the renderer kept the pages of the
+ * prototype build's +919 MiB peak, so the plugin's build read +452 to +526 MiB at its peak and +129 to +139 MiB at rest,
+ * of which disabling the plugin gave back 26 MiB. Run alone on the same idle machine, its steady reading was 42 to 74 MiB below its baseline
+ * (2026-12-04). Its hyphenated name keeps it out of the `integration-tests:desktop-performance:*` glob, so the two
+ * projects never start an instance each at once.
+ */
+const PERFORMANCE_BUDGET_TEST_FILES = 'src/trigram-index/trigram-index-budget.desktop-performance.integration.test.ts';
+
 const APPIUM_URL = 'http://localhost:4723';
 
 /**
@@ -90,6 +102,15 @@ const STYLESHEET_STUB_PATH = fileURLToPath(new URL('stylesheet-stub.ts', import.
 export const config = defineObsidianPluginVitestConfig({
   customProjects(context: ObsidianPluginVitestConfigContext): TestProjectConfiguration[] {
     return [
+      {
+        test: {
+          ...context.desktopPerformance,
+          // The shared performance project excludes this suite; this project is the one that runs it.
+          exclude: [...configDefaults.exclude],
+          include: [PERFORMANCE_BUDGET_TEST_FILES],
+          name: 'integration-tests:desktop-performance-budget'
+        }
+      },
       {
         test: {
           ...context.desktop,
@@ -145,6 +166,7 @@ export const config = defineObsidianPluginVitestConfig({
     ];
     // The engine benchmark needs its corpus written before Obsidian opens the vault.
     context.desktopPerformance.globalSetup = ['./scripts/vitest-global-setup-performance.ts'];
+    context.desktopPerformance.exclude = [...configDefaults.exclude, PERFORMANCE_BUDGET_TEST_FILES];
     context.unitTests.alias = [
       { find: /^.+\.(?:svelte|vue)$/u, replacement: FRAMEWORK_COMPONENT_STUB_PATH },
       { find: /^.+\.(?:css|scss)$/u, replacement: STYLESHEET_STUB_PATH },

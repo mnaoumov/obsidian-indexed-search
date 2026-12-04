@@ -268,9 +268,23 @@ On 2026-11-25 the desktop performance suite, run on an idle machine on Obsidian 
 1. **`runCoreSearch` left an own `start` on the queue component.** It put the original back by assigning the bound method, so after the plain runs (plugin off) the instance shadowed its prototype, and the plugin's prototype patch never saw a narrowed run. It now deletes the property, as the parity test does.
 2. **Every run repeated the query, which core 1.15.1 answers with its shortcut** (see "Typing on narrows like core does"): a 5 to 11 ms re-scan of the previous matches, on both sides. Each timed run now follows a search, not timed, for a term nothing holds.
 
-Re-run on a loaded machine (5 bulk items on 2 processors), median of 5, narrowed against core alone: `zq100x` 141 against 844 ms, `"zq10x zq100x"` 70 against 1,295 ms, `q1000` 172 against 1,060 ms, `/zq100?0x/` 145 against 1,777 ms, `ZQ100X` 294 against 744 ms. The plugin released its batch at 45 to 157 ms. `ZQ100X` missed the 3-times bar there; the idle-machine run decides.
+A first re-run on a loaded machine (5 bulk items on 2 processors) gave narrowed against core alone, median of 5: `zq100x` 141 against 844 ms, `"zq10x zq100x"` 70 against 1,295 ms, `q1000` 172 against 1,060 ms, `/zq100?0x/` 145 against 1,777 ms, `ZQ100X` 294 against 744 ms, so `ZQ100X` missed the 3-times bar.
 
-**The build's peak RSS depends on when V8 collects.** On the idle run the build took 31 s and RSS climbed steadily to +332 MiB (+352 MiB rise, over the 256 MiB budget) with the heap at most +98 MiB, and nothing was given back before the build ended. On the loaded run the build took 59 s and RSS rose to +127 MiB, fell back to +40 MiB by 24 s and stayed there: a +136 MiB rise. A climb that a collection takes back is garbage outside the JS heap, the shape "Why the build's peak swung" describes; what allocates it on 1.15.1 (file reads, if the scan no longer leaves notes in core's 64 KB read cache, or the posting records handed to IndexedDB) is not yet measured.
+**The reference figures are the idle-machine runs of 2026-12-04**, during the bulk runner's idle window with no other item in flight, on Obsidian 1.16.0 (catalyst, which the harness now provisions). Narrowed against core alone, median of 5, in four full runs (the batch release time from two of them):
+
+| Query | Core alone | Narrowed | Batch released at |
+| --- | ---: | ---: | ---: |
+| `zq100x` | 441 to 498 ms | 56 to 88 ms | 31 to 57 ms |
+| `"zq10x zq100x"` | 493 to 569 ms | 39 to 53 ms | 28 to 39 ms |
+| `q1000` | 423 to 490 ms | 31 to 38 ms | 29 to 30 ms |
+| `/zq100?0x/` | 438 to 560 ms | 40 to 50 ms | 33 to 41 ms |
+| `ZQ100X` | 413 to 513 ms | 42 to 106 ms | 31 to 54 ms |
+
+So every query ran about 5 to 14 times faster than core in every run, all well over the 3-times bar.
+
+**The trigram budget's steady figure failed only because the suite shared a renderer with the engine benchmark.** In the shared run the build's RSS rose to +400 MiB within 10 s and stayed there (peak rise +452 and +526 MiB, steady +129 and +139 MiB after a forced GC), with the heap at most +70 MiB. That was not the plugin: disabling it gave back only 26 MiB of the steady figure. The renderer was keeping the pages of the engine benchmark that ran first, whose prototype build peaked at a +861 to +919 MiB rise. Nor were the file reads: core 1.16.0's `cachedRead` answers from its per-file cache of notes up to 64 KB (`wm` in `app.js` line 68856), filled by the vault scan, and it called `read` 0 times during the build. Run alone on the same idle machine, the budget suite measured steady RSS 42 to 74 MiB **below** its baseline in every run, builds of 35 to 39 s, restarts of 0.12 to 0.28 s with no note read, and a longest main-thread task of at most 147 ms. So the suite now runs as its own project, `integration-tests:desktop-performance-budget`, in its own Obsidian instance, and `npm run test:integration:desktop:performance` runs it first, then the others; it also reports `buildReads` (core cache misses) and `afterDisable` (what is left with the plugin gone).
+
+**The build's peak is still over budget in some runs, and that one is the plugin's.** Alone, the peak RSS rise measured +101, +132, +176, +267 and +378 MiB in five idle runs, against the 256 MiB budget, with a heap peak of +60 to +109 MiB. The +378 MiB run climbed in a straight line, about 10 MiB/s for the whole 38 s build, while the heap stayed at or under +107 MiB: about 270 MiB outside the JS heap, given back only as the build ended. The likely holder is the hundreds of thousands of small `Uint8Array` posting records `appendPostings` encodes, one backing store each, and the structured clones handed to IndexedDB with them, which live until a major collection; how high the peak gets depends on when V8 runs one. That is not yet measured or fixed, and the budget stays at 256 MiB, so the suite fails on it until it is.
 
 ### `Excalidraw` drawing data
 

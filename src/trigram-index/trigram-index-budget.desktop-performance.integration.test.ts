@@ -137,6 +137,16 @@ describe('the trigram index on the 37,000-note corpus', () => {
           lastTick = now;
         }, tickIntervalInMilliseconds);
         let peak: Awaited<ReturnType<typeof api.withPeakMemory>>['peak'];
+        // Core's `cachedRead` answers from its per-file cache and calls `read` only on a miss, so this counts the notes
+        // The build read from disk: 0 on 2026-12-04, as every note was cached by the vault scan.
+        const originalRead = app.vault.read.bind(app.vault);
+        let buildReads = 0;
+        Object.assign(app.vault, {
+          async read(file: TFile): Promise<string> {
+            buildReads++;
+            return originalRead(file);
+          }
+        });
         try {
           ({ peak } = await api.withPeakMemory(async () => {
             await app.plugins.enablePlugin(pluginId);
@@ -145,6 +155,7 @@ describe('the trigram index on the 37,000-note corpus', () => {
         } finally {
           window.clearInterval(tickTimer);
           observer.disconnect();
+          delete (app.vault as Partial<Record<'read', unknown>>).read;
         }
         const buildInMilliseconds = performance.now() - buildStart;
         const longTaskDurations = longTasks.map((task) => task.duration);
@@ -196,14 +207,21 @@ describe('the trigram index on the 37,000-note corpus', () => {
         } finally {
           Object.assign(app.vault, { cachedRead: originalCachedRead });
         }
+        // What the renderer holds with the plugin gone, so memory the plugin keeps shows apart from memory the process
+        // Kept from earlier work.
+        await app.plugins.disablePlugin(pluginId);
+        const afterDisable = await api.settleMemory();
+        await app.plugins.enablePlugin(pluginId);
 
         function toMegabytes(bytes: number): number {
           return Math.round(bytes / bytesPerMegabyte);
         }
         return {
           after,
+          afterDisable,
           before,
           buildInMilliseconds,
+          buildReads,
           // What the build added at each moment, in MiB, so a climb across segments shows apart from one spike.
           buildTimeline: peak.timeline.map((bucket) => ({
             heapUsed: toMegabytes(bucket.heapUsed - before.heapUsed),
