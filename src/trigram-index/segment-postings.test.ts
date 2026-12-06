@@ -48,6 +48,15 @@ describe('SegmentPostings', () => {
     expect(postings.getDocumentFrequencies().get(trigramOf('abd'))).toBe(1);
   });
 
+  it('frees its buffers and collects again after a release', () => {
+    const postings = new SegmentPostings({ segmentBase: 0, segmentSize: 8 });
+    postings.addText('abcdef', 0);
+    postings.release(8);
+    expect(postings.keyCount).toBe(0);
+    postings.addText('abc', 9);
+    expect(runsByTrigram(postings)).toEqual(new Map([[trigramOf('abc'), [9]]]));
+  });
+
   it('adds the unigrams and CJK bigrams of a text, even one shorter than a trigram', () => {
     const postings = new SegmentPostings({ segmentBase: 0, segmentSize: 8 });
     postings.addText('会', 0);

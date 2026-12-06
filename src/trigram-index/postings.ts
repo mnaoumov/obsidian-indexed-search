@@ -143,6 +143,17 @@ export function decodePostings(params: DecodePostingsParams): number {
  * @returns The encoded bytes.
  */
 export function encodePostings(ids: readonly number[] | Uint32Array, base: number): Uint8Array {
+  return encodePostingsInScratch(ids, base).slice();
+}
+
+/**
+ * Encodes ascending ids as delta varints into a shared scratch buffer, copying nothing.
+ *
+ * @param ids - The ascending ids.
+ * @param base - The id the first delta is relative to; no id may be below it.
+ * @returns A view of the encoded bytes, valid until the next encode.
+ */
+export function encodePostingsInScratch(ids: readonly number[] | Uint32Array, base: number): Uint8Array {
   if (encodeScratch.bytes.length < ids.length * MAX_VARINT_BYTES) {
     encodeScratch.bytes = new Uint8Array(ids.length * MAX_VARINT_BYTES);
   }
@@ -158,7 +169,7 @@ export function encodePostings(ids: readonly number[] | Uint32Array, base: numbe
     }
     buffer[position++] = delta;
   }
-  return buffer.slice(0, position);
+  return buffer.subarray(0, position);
 }
 
 /**
@@ -253,6 +264,31 @@ export function isTypedArray<TKind extends keyof TypedArrayKinds>(
   kind: TKind
 ): value is TypedArrayKinds[TKind] {
   return ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === `[object ${kind}]`;
+}
+
+/**
+ * Re-encodes a posting list relative to another base: only its first delta changes, the rest is copied.
+ *
+ * @param bytes - The encoded list, non-empty.
+ * @param base - The id its first delta is relative to.
+ * @param newBase - The id the first delta is to be relative to; not above the list's first id.
+ * @returns The re-encoded list.
+ */
+export function rebasePostings(bytes: Uint8Array, base: number, newBase: number): Uint8Array {
+  let position = 0;
+  let delta = 0;
+  let multiplier = 1;
+  let byte: number;
+  do {
+    byte = ensureNonNullable(bytes[position++], 'The postings end inside a varint');
+    delta += (byte % VARINT_CONTINUATION) * multiplier;
+    multiplier *= VARINT_CONTINUATION;
+  } while (byte >= VARINT_CONTINUATION);
+  const head = encodePostingsInScratch([base + delta], newBase);
+  const rebased = new Uint8Array(head.length + bytes.length - position);
+  rebased.set(head);
+  rebased.set(bytes.subarray(position), head.length);
+  return rebased;
 }
 
 /**

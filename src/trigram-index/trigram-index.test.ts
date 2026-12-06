@@ -312,6 +312,63 @@ describe('TrigramIndex', () => {
     expect(files.map((file) => file.path)).toEqual(['e.md']);
   });
 
+  it('merges a segment in several flushes once it collects more keys than flushKeys, with the same candidates', async () => {
+    const texts: Record<string, string> = {};
+    for (let index = 0; index < 20; index++) {
+      texts[`note-${String(index)}.md`] = `shared words ${String(index % 3)} quill${String(index % 5)}wort lantern${'x'.repeat(index % 4)}`;
+    }
+    const vault = new FakeVault(texts);
+    const flushed = await openHarness(new IDBFactory(), { ...INLINE_SEGMENT, flushKeys: 1, readBatchSize: 2, segmentSize: 8 });
+    // Read in small batches, but under the key bound: merged once per segment, like the build in one piece.
+    const batched = await openHarness(new IDBFactory(), { ...INLINE_SEGMENT, readBatchSize: 2, segmentSize: 8 });
+    const whole = await openHarness(new IDBFactory(), { ...INLINE_SEGMENT, segmentSize: 8 });
+    await flushed.index.sync(vault.list(), vault.read);
+    await batched.index.sync(vault.list(), vault.read);
+    await whole.index.sync(vault.list(), vault.read);
+
+    for (const term of ['shared', 'quill3wort', 'wort', 'ds 2', `lantern${'x'.repeat(2)}`, `lantern${'x'.repeat(3)}`, 'absent']) {
+      expect(await candidatePaths(flushed.index, vault, term)).toEqual(vault.matching(term));
+      expect(await candidatePaths(flushed.index, vault, term)).toEqual(await candidatePaths(whole.index, vault, term));
+      expect(await candidatePaths(batched.index, vault, term)).toEqual(await candidatePaths(whole.index, vault, term));
+    }
+    // Lists that grew past the inline bound across flushes moved to records, as in the build in one piece.
+    const flushedKeys = await storedKeys(flushed.postingsStore);
+    const wholeKeys = await storedKeys(whole.postingsStore);
+    expect(flushedKeys.sort()).toEqual(wholeKeys.sort());
+  });
+
+  it('drops a list collected mid-segment once its trigram turns out common, writing nothing for it', async () => {
+    const texts: Record<string, string> = {};
+    for (let index = 0; index < 8; index++) {
+      texts[`note-${String(index)}.md`] = `zzz ${String(index)}${index === 3 ? ' rare' : ''}`;
+    }
+    const vault = new FakeVault(texts);
+    const { index, postingsStore } = await openHarness(new IDBFactory(), {
+      ...INLINE_SEGMENT,
+      commonShare: 0.9,
+      flushPairs: 1,
+      minCommonFiles: 4,
+      readBatchSize: 2,
+      segmentSize: 16
+    });
+    await index.sync(vault.list(), vault.read);
+
+    expect(await index.candidates(literalQuery('zzz'))).toBeNull();
+    expect(await candidatePaths(index, vault, 'rare')).toEqual(['note-3.md']);
+    const keys = await storedKeys(postingsStore);
+    expect(keys.filter((key) => key.startsWith(`p:${packedTrigramKey('ZZZ')}:`))).toEqual([]);
+  });
+
+  it('keeps a segment with more inline bytes than its first allocation', async () => {
+    const text = Array.from({ length: 3000 }, (_, index) => String.fromCodePoint(0x4E_00 + index)).join('');
+    const vault = new FakeVault({ 'a.md': text, 'b.md': 'plain' });
+    const { index } = await openHarness(new IDBFactory(), { minCommonFiles: 1_000_000 });
+    await index.sync(vault.list(), vault.read);
+
+    expect(await candidatePaths(index, vault, String.fromCodePoint(0x4E_00 + 2999))).toEqual(['a.md']);
+    expect(await candidatePaths(index, vault, 'plain')).toEqual(['b.md']);
+  });
+
   it('stores trigrams found in almost every file as every file, never writing their lists after they are found', async () => {
     const texts: Record<string, string> = {};
     for (let index = 0; index < 12; index++) {

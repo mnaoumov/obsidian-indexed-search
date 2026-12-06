@@ -14,6 +14,7 @@ import {
   evaluateQuery,
   intersect,
   isTypedArray,
+  rebasePostings,
   unite
 } from './postings.ts';
 import { literalQuery } from './trigram-query.ts';
@@ -25,6 +26,15 @@ describe('posting codec', () => {
     const target = new Uint32Array(ids.length);
     expect(decodePostings({ base: 0, bytes, offset: 0, target })).toBe(ids.length);
     expect([...target]).toEqual(ids);
+  });
+
+  it('rebases a list onto another first id, changing only its first delta', () => {
+    const ids = [300, 301, 5000];
+    const rebased = rebasePostings(encodePostings(ids, 0), 0, 299);
+    const target = new Uint32Array(ids.length);
+    expect(decodePostings({ base: 299, bytes: rebased, offset: 0, target })).toBe(ids.length);
+    expect([...target]).toEqual(ids);
+    expect(rebased).toHaveLength(encodePostings(ids, 299).length);
   });
 
   it('spends one byte per small gap', () => {
