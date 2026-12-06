@@ -96,7 +96,26 @@ Built 2026-11-30, an idea port from `Radar Search` and `CJK Search` (both MIT; n
 - **The keys share the trigram key space**, above every trigram key (`< 2^48`): a bigram is `2^48 + a * 2^16 + b`, a unigram `2^48 + 2^32 + a`. So the postings, the per-segment lists, the common-gram rule, the posting cache and the store treat them as trigrams, with no new record kind. `SegmentPostings.addText` adds them as it walks the text.
 - **The query side is one function:** a folded literal of one or two code units asks for its bigram when both units are CJK, else the unigram of each CJK unit, else nothing. It feeds literals, quoted text and every regex exact set, prefix, suffix and boundary, so `/会(议|话)/` narrows too. Each is a substring every match must contain, so the superset guarantee holds. The text and path checkers find short grams as well, so a note whose name holds the term stays in.
 - **Schema version 2.** An index built before has no short grams, so its metadata no longer parses and the index is rebuilt once, rather than read as ruling every CJK note out. (Version 3 moved the short posting lists inline; see "The index as built".)
-- **Cost:** none on a corpus with no CJK text; the performance corpus has none. On CJK text each character adds at most two keys beside its trigram. That is not yet measured against the memory budget, because the shared generator has no CJK share yet.
+- **Cost:** none on a corpus with no CJK text. On CJK text each character adds at most two keys beside its trigram. "Measured with a CJK share" below has the numbers.
+
+### Measured with a CJK share (2026-12-05)
+
+Since 2026-12-05 the performance corpus gives 10% of its filler notes CJK prose (`PERFORMANCE_CJK_SHARE`, the generator's `cjkShare` from `@mnaoumov/obsidian-dev-toolkit` 14.0.0): 3,400 notes, cycling through Chinese (2,000 characters, no spaces between words), Japanese kana and Korean Hangul (1,596 syllables). The byte total, the 25% Cyrillic share and the Latin planted terms are unchanged. The generator also plants one- and two-character CJK terms from Extension A (`㐀` in 340 CJK notes, `㐁㐂` in 34), and the narrowing benchmark queries both. Measured in the bulk runner's idle window on Obsidian 1.16.0: one full `npm run test:integration:desktop:performance`, then the budget suite alone again:
+
+1. **Queries narrow as intended.** `㐀`: 59 ms narrowed against 496 ms in core alone. `㐁㐂`: 39 ms against 382 ms. Results were identical to core's, and the five Latin queries kept their speedup: 40 to 64 ms against 500 to 569 ms. The phrase `"zq10x zq100x"` now matches 317 notes, not 340, in core too, because a CJK note writes the planted words with no word boundary around them.
+2. **Disk, restart and query stay well inside budget.** The build took 26 to 28 s. On disk it took 33 to 43 MB. A restart took 0.44 s with no note read.
+3. **The build's peak is far over budget:** a JS heap peak of +856 and +977 MiB, and a peak RSS rise of +840 and +943 MiB, against 256 MiB. Main-thread stalls reached 1.7 s, against 200 ms.
+4. **Steady RSS reads over budget, but the plugin does not hold it.** It was +299 and +367 MiB against 64 MiB, while the steady heap was +4 MiB. Disabling the plugin left +217 and +288 MiB of it resident: pages the renderer kept after the build's peak.
+5. **The prototype trigram engine no longer builds.** The engine benchmark's prototype build passed the 600 s CDP timeout, where it took about 45 s before. The brute-scan prototype was unaffected.
+
+**Why, counted offline** with `SegmentPostings` over the same corpus, 8,192 files per segment:
+
+- The CJK notes all fall in one segment. That segment has 2,146,895 distinct keys over 13.8 million pairs, against 61,000 to 69,000 keys in each other segment.
+- Only 444,091 of those keys are short grams. The other 1.7 million are trigrams of CJK text, because CJK text has thousands of characters where Latin text has 26 letters.
+- So the short grams add about a quarter to a cost that CJK trigrams already carry.
+- Past 524,288 distinct keys, a segment's pairs move to a `Float64Array`. Every key also takes an entry in the segment's `denseIds` `Map` and `trigramKeys` array, and in the build's document-frequency `Map`. A key above `2^31` is no small integer to V8, so each of those entries also holds a boxed number. That is the JS heap peak.
+
+The build needs a cheaper shape for a segment with millions of distinct keys before the budget suite passes again on this corpus.
 
 ### Memory is a hard budget
 

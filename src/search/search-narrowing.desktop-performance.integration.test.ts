@@ -10,7 +10,9 @@
  * not timed, for a term nothing holds, so core never answers it with its shortcut for a repeated or extended query.
  */
 
+import { PERFORMANCE_VAULT_PLANTED_CJK_TERMS } from '@mnaoumov/obsidian-dev-toolkit/test-runners/performance-vault';
 import { waitForPerformanceVaultScan } from '@mnaoumov/obsidian-dev-toolkit/test-runners/performance-vault-scan';
+import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
 import { evalInObsidian } from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
 import {
@@ -45,7 +47,9 @@ const MIN_SPEEDUP = 3;
 const QUERY_BUDGET_IN_MILLISECONDS = 300;
 const PLUGIN_ID = 'indexed-search';
 // The generator plants `zq<n>x` for every power of ten `n` dividing a filler note's number, so each query's match count is known.
-const QUERIES = ['zq100x', '"zq10x zq100x"', 'q1000', '/zq100?0x/', 'ZQ100X'];
+// It plants CJK terms of one and then two characters in the CJK notes the same way, and only the short grams narrow those.
+const [CJK_UNIGRAM, CJK_BIGRAM] = PERFORMANCE_VAULT_PLANTED_CJK_TERMS.map(({ term }) => term);
+const QUERIES = ['zq100x', '"zq10x zq100x"', 'q1000', '/zq100?0x/', 'ZQ100X', ensureNonNullable(CJK_UNIGRAM), ensureNonNullable(CJK_BIGRAM)];
 const RUN_COUNT = 5;
 const SCAN_TIMEOUT_IN_MILLISECONDS = 900_000;
 const QUERY_TIMEOUT_IN_MILLISECONDS = 300_000;
