@@ -13,6 +13,12 @@
 export const PERFORMANCE_NOTE_COUNT = 37_000;
 
 /**
+ * The share of filler notes written in CJK prose (Chinese, Japanese and Korean), whose one- and two-character terms
+ * only the index's short grams narrow.
+ */
+export const PERFORMANCE_CJK_SHARE = 0.1;
+
+/**
  * The empty attachments added beside them.
  */
 export const PERFORMANCE_ATTACHMENT_COUNT = 36_530;
