@@ -1246,25 +1246,41 @@ export class TrigramIndex {
       return { entry: ensureNonNullable(this.entries.get(path)), path };
     });
     const postings = new SegmentPostings({ segmentBase, segmentSize: this.segmentSize });
+    // The segment's lists so far, and the runs of one flush on their way into them, as in the build.
+    const pending = new PendingPostings();
+    const added = new PendingPostings();
     const stale: string[] = [];
-    await forEachConcurrently(live, this.readConcurrency, async (item) => {
-      const current = stat(item.path);
-      const text = !this.isClosed && current?.mtime === item.entry.mtime && current.size === item.entry.size ? await read(current) : null;
-      if (text === null) {
-        stale.push(item.path);
-      } else {
-        postings.addText(text, item.entry.id);
+    // Read in batches and merged at the build's bounds, so a segment of CJK notes, with millions of distinct keys, is
+    // never collected whole. The live ids ascend, so every id of a batch is above those of the batches before it, and
+    // each merge only appends. Nothing is written until every batch is in: the old trigram list still serves queries.
+    const batchSize = this.readBatchSize;
+    for (let batchStart = 0; batchStart < live.length; batchStart += batchSize) {
+      const batch = live.slice(batchStart, batchStart + batchSize);
+      await forEachConcurrently(batch, this.readConcurrency, async (item) => {
+        const current = stat(item.path);
+        const text = !this.isClosed && current?.mtime === item.entry.mtime && current.size === item.entry.size ? await read(current) : null;
+        if (text === null) {
+          stale.push(item.path);
+        } else {
+          postings.addText(text, item.entry.id);
+        }
+        await this.yieldWhenBusy();
+      });
+      const isLastBatch = batchStart + batchSize >= live.length;
+      if (!isLastBatch && postings.keyCount < this.flushKeys && postings.pairCount < this.flushPairs) {
+        continue;
       }
-      await this.yieldWhenBusy();
-    });
+      await this.addRuns({ added, pending, postings, segment });
+      postings.reset(segmentBase);
+    }
+    // Freed before the commit, the rebuild's memory peak, as the build frees them after its last read.
+    postings.release(segmentBase);
+    added.release();
     // A file whose text could not be read as recorded loses its record before its postings are rewritten without it.
     await this.removeEntries(stale);
 
     const oldTrigrams = this.segmentTrigrams[segment];
     // Committed over an empty list, every record is written whole, over whatever the old list named.
-    const pending = new PendingPostings();
-    await this.addRuns({ added: new PendingPostings(), pending, postings, segment });
-    postings.release(segmentBase);
     const merged = ensureNonNullable(await this.commitSegment(segment, EMPTY_SEGMENT_TRIGRAMS, pending));
     // The new trigram record goes first: until it is written, the old one may still name a record deleted below.
     const newTrigrams = merged.trigrams;
