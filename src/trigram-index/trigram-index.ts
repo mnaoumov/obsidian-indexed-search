@@ -26,20 +26,24 @@ import { yieldToEventLoop } from '@mnaoumov/typescript-lib/event-loop-turn';
 import { noopAsync } from '@mnaoumov/typescript-lib/function';
 import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
 
-import type { SegmentPostingRun } from './segment-postings.ts';
 import type { TrigramQuery } from './trigram-query.ts';
 
+import { PendingPostings } from './pending-postings.ts';
 import { PostingCache } from './posting-cache.ts';
 import {
   decodeCheckedPostings,
   decodePostings,
-  encodePostings,
   evaluateQuery,
   isTypedArray,
+  rebasePostings,
   unite
 } from './postings.ts';
 import { SegmentPostings } from './segment-postings.ts';
 import { collectTrigrams } from './trigram-query.ts';
+import {
+  growTypedArray,
+  releaseTypedArray
+} from './typed-array-growth.ts';
 
 /**
  * A file the index is asked about, with the stats observed before its text is read.
@@ -90,6 +94,21 @@ export interface TrigramIndexConstructorParams {
    */
   readonly filesStore: LocalDataStore;
   /**
+   * How many distinct keys a build collects before it merges them into the segment's pending lists, mid-segment if need
+   * be. A segment of CJK notes has millions of distinct keys, and collecting them all at once took the build far past
+   * its memory budget.
+   *
+   * @default 262144
+   */
+  readonly flushKeys?: number;
+  /**
+   * How many `(key, file)` pairs a build collects before it merges them into the segment's pending lists, mid-segment
+   * if need be. Bounds the collection's pair buffer, 4 bytes a pair.
+   *
+   * @default 4194304
+   */
+  readonly flushPairs?: number;
+  /**
    * A posting list of at most this many encoded bytes is kept inline in its segment's trigram record instead of a
    * record of its own.
    *
@@ -123,6 +142,12 @@ export interface TrigramIndexConstructorParams {
    * The store of the posting records and each segment's trigram list.
    */
   readonly postingsStore: LocalDataStore;
+  /**
+   * How many files a build reads between two checks of the distinct keys it holds against {@link flushKeys}.
+   *
+   * @default 16 times {@link readConcurrency}
+   */
+  readonly readBatchSize?: number;
   /**
    * How many files are read at once.
    *
@@ -174,6 +199,35 @@ interface IndexedText {
 }
 
 /**
+ * A segment's trigram list after a merge.
+ */
+interface MergedSegmentTrigrams {
+  /**
+   * Whether the merge changed the list, so it must be written.
+   */
+  readonly isChanged: boolean;
+  /**
+   * The merged list.
+   */
+  readonly trigrams: SegmentTrigrams;
+}
+
+/**
+ * A posting record a merge writes: its whole list, or the ids that extend the record already stored.
+ */
+interface PendingPostingWrite {
+  /**
+   * The whole list.
+   */
+  readonly bytes?: Uint8Array;
+  /**
+   * The ids that extend the stored record, encoded from the segment's first id.
+   */
+  readonly tail?: Uint8Array;
+  readonly trigram: number;
+}
+
+/**
  * One segment's trigrams, as its `t:<segment>` record holds them and as the index keeps them in memory. A short
  * posting list is stored inline here rather than as a record of its own: every record put leaves garbage outside
  * the JS heap that only a full collection frees, and most lists are a few bytes.
@@ -214,8 +268,29 @@ interface StoredSegmentFiles {
   readonly sizes: Float64Array;
 }
 
+interface TrigramIndexAddRunsParams {
+  /**
+   * Scratch for the runs, emptied first.
+   */
+  readonly added: PendingPostings;
+  /**
+   * The segment's pending lists.
+   */
+  readonly pending: PendingPostings;
+  /**
+   * The new postings, each id above every id of {@link pending}.
+   */
+  readonly postings: SegmentPostings;
+  readonly segment: number;
+}
+
 const DEFAULT_COMMON_SHARE = 0.9;
 const DEFAULT_COMPACT_SHARE = 0.25;
+const INITIAL_RECORD_CAPACITY = 1024;
+// Each distinct key costs about 40 bytes of typed arrays while collected, so this holds them to about 10 MiB.
+const DEFAULT_FLUSH_KEYS = 262_144;
+// 16 MiB of packed pairs.
+const DEFAULT_FLUSH_PAIRS = 4_194_304;
 const DEFAULT_JOURNAL_LIMIT = 512;
 const DEFAULT_MIN_COMMON_FILES = 1024;
 // 8 MiB of ids: a query's lists are a few KiB to a few hundred KiB, so this keeps every list a typed query reads.
@@ -226,22 +301,77 @@ const DEFAULT_SEGMENT_SIZE = 8192;
 const DEFAULT_SLICE_MILLISECONDS = 16;
 const DEFAULT_WRITE_BATCH_IDS = 262_144;
 const DEFAULT_WRITE_BATCH_SIZE = 1024;
+// The files read between two checks of the collected key count, per concurrent read.
+const DEFAULT_READ_BATCH_PER_WORKER = 16;
 const FILE_KEY_PREFIX = 'f:';
 const HALF_DIVISOR = 2;
 const KEY_RADIX = 36;
 const META_KEY = 'meta';
 // A list of up to 32 bytes is 81% of the records on the 37,000-note corpus (2026-12-04).
 const DEFAULT_INLINE_POSTING_BYTES = 32;
+const EMPTY_BYTES = new Uint8Array(0);
+const EMPTY_TRIGRAM_LIST = new Float64Array(0);
 const EMPTY_SEGMENT_TRIGRAMS: SegmentTrigrams = {
-  inline: new Float64Array(0),
-  inlineBytes: new Uint8Array(0),
+  inline: EMPTY_TRIGRAM_LIST,
+  inlineBytes: EMPTY_BYTES,
   inlineEnds: new Uint32Array(0),
-  records: new Float64Array(0)
+  records: EMPTY_TRIGRAM_LIST
 };
 // Version 2 adds the CJK short grams (`short-grams.ts`): a version 1 index lacks them, so it must not be read.
 // Version 3 keeps short posting lists inline in the segment's trigram record.
 const SCHEMA_VERSION = 3;
 const SEGMENT_FILES_KEY_PREFIX = 's:';
+
+/**
+ * The posting records a segment commit has yet to write.
+ */
+class PostingWriteBatch {
+  /**
+   * Whether the batch holds no record.
+   *
+   * @returns `true` when it is empty.
+   */
+  public get isEmpty(): boolean {
+    return this.writes.length === 0;
+  }
+
+  private byteCount = 0;
+  private writes: PendingPostingWrite[] = [];
+
+  /**
+   * Adds a record.
+   *
+   * @param write - The record.
+   * @param byteCount - Its list's bytes; a list holds at least one byte per id.
+   */
+  public add(write: PendingPostingWrite, byteCount: number): void {
+    this.writes.push(write);
+    this.byteCount += byteCount;
+  }
+
+  /**
+   * Whether the batch has reached either bound.
+   *
+   * @param maxWrites - The most records a batch holds.
+   * @param maxBytes - The most bytes a batch holds.
+   * @returns `true` when it should be written.
+   */
+  public isFull(maxWrites: number, maxBytes: number): boolean {
+    return this.writes.length >= maxWrites || this.byteCount >= maxBytes;
+  }
+
+  /**
+   * Empties the batch.
+   *
+   * @returns The records it held.
+   */
+  public take(): PendingPostingWrite[] {
+    const writes = this.writes;
+    this.writes = [];
+    this.byteCount = 0;
+    return writes;
+  }
+}
 
 /**
  * The trigram index over a set of files.
@@ -255,6 +385,8 @@ export class TrigramIndex {
   private readonly dirtySegments = new Set<number>();
   private readonly entries = new Map<string, FileEntry>();
   private readonly filesStore: LocalDataStore;
+  private readonly flushKeys: number;
+  private readonly flushPairs: number;
   private readonly inlinePostingBytes: number;
   private isClosed = false;
   private readonly journalLimit: number;
@@ -269,6 +401,7 @@ export class TrigramIndex {
    * Bumped, with the posting cache cleared, after every write to the posting records.
    */
   private postingsVersion = 0;
+  private readonly readBatchSize: number;
   private readonly readConcurrency: number;
   private readonly segmentSize: number;
   private readonly segmentTrigrams: (null | SegmentTrigrams)[] = [];
@@ -286,6 +419,8 @@ export class TrigramIndex {
     this.commonShare = params.commonShare ?? DEFAULT_COMMON_SHARE;
     this.compactShare = params.compactShare ?? DEFAULT_COMPACT_SHARE;
     this.filesStore = params.filesStore;
+    this.flushKeys = params.flushKeys ?? DEFAULT_FLUSH_KEYS;
+    this.flushPairs = params.flushPairs ?? DEFAULT_FLUSH_PAIRS;
     this.inlinePostingBytes = params.inlinePostingBytes ?? DEFAULT_INLINE_POSTING_BYTES;
     this.journalLimit = params.journalLimit ?? DEFAULT_JOURNAL_LIMIT;
     this.log = params.log;
@@ -293,6 +428,7 @@ export class TrigramIndex {
     this.postingsStore = params.postingsStore;
     this.postingCache = new PostingCache({ maxIds: params.postingCacheIds ?? DEFAULT_POSTING_CACHE_IDS });
     this.readConcurrency = params.readConcurrency ?? DEFAULT_READ_CONCURRENCY;
+    this.readBatchSize = params.readBatchSize ?? this.readConcurrency * DEFAULT_READ_BATCH_PER_WORKER;
     this.segmentSize = params.segmentSize ?? DEFAULT_SEGMENT_SIZE;
     this.sliceMilliseconds = params.sliceMilliseconds ?? DEFAULT_SLICE_MILLISECONDS;
     this.writeBatchIds = params.writeBatchIds ?? DEFAULT_WRITE_BATCH_IDS;
@@ -529,94 +665,27 @@ export class TrigramIndex {
   }
 
   /**
-   * Adds a segment's new postings: a short list goes inline into the segment's trigram record, a long one into its
-   * own record, read and extended when the trigram already has one. The trigram record is written after every
-   * posting record and before the file records, so it names only records that are complete, and an inline list
-   * never holds an id whose file is not recorded yet.
+   * Adds a collection's runs to the segment's pending lists, in memory: nothing is written until the segment ends.
+   * Writing at each flush instead rewrote every long list once per flush, and the puts' garbage took the build far
+   * over its budget (2026-12-05).
    *
-   * @param segment - The segment.
-   * @param postings - The segment's new postings.
-   * @param isNewSegment - Whether the segment held nothing before.
-   * @returns A promise that resolves once the postings and the trigram record are written.
+   * @param params - The segment, its pending lists, a scratch collection and the new postings.
+   * @returns A promise that resolves once the runs are merged in.
    */
-  private async appendPostings(segment: number, postings: SegmentPostings, isNewSegment: boolean): Promise<void> {
+  private async addRuns(params: TrigramIndexAddRunsParams): Promise<void> {
+    const { added, pending, postings, segment } = params;
     const segmentBase = segment * this.segmentSize;
-    const existing = isNewSegment ? EMPTY_SEGMENT_TRIGRAMS : this.segmentTrigrams[segment];
-    if (!existing) {
-      // An unknown list stays unknown: writing a partial one would claim the segment holds nothing else.
-      this.segmentTrigrams[segment] = null;
-      this.damagedSegments.add(segment);
-      return;
-    }
-    const inline = toInlineMap(existing);
-    const records = new Set(existing.records);
-    let isChanged = isNewSegment;
-    let batch: SegmentPostingRun[] = [];
-    let batchIds = 0;
-    const flush = async (runs: readonly SegmentPostingRun[]): Promise<void> => {
-      const entries = await Promise.all(runs.map(async (run): Promise<[string, Uint8Array]> => {
-        const key = toPostingKey(run.trigram, segment);
-        if (!hasTrigram(existing.records, run.trigram)) {
-          return [key, ensureNonNullable(inline.get(run.trigram))];
-        }
-        const stored = await this.postingsStore.get(key);
-        if (stored === undefined) {
-          return [key, encodePostings(run.ids, segmentBase)];
-        }
-        const storedIds = decodeCheckedPostings({ bytes: stored, maxExclusive: segmentBase + this.segmentSize, min: segmentBase });
-        if (storedIds === null || !isTypedArray(stored, 'Uint8Array')) {
-          await this.markDamaged(segment, `posting record ${key}`);
-          return [key, encodePostings(run.ids, segmentBase)];
-        }
-        // Every new id is above every stored one, so the new deltas simply continue the stored list.
-        return [key, concatBytes(stored, encodePostings(run.ids, storedIds.at(-1) ?? segmentBase))];
-      }));
-      for (const run of runs) {
-        inline.delete(run.trigram);
-      }
-      await this.postingsStore.commit({ entries });
-      this.invalidatePostings();
-    };
+    added.clear();
     await postings.group(this.pause);
     for (const run of postings.runs()) {
       if (this.commonTrigrams.has(run.trigram)) {
         continue;
       }
+      added.append(run.trigram, run.ids, segmentBase);
       // Taking a run sorts its ids, and encoding it is work too.
       await this.yieldWhenBusy();
-      if (!records.has(run.trigram)) {
-        // Every new id is above every stored one, so the new deltas simply continue an inline list.
-        const stored = inline.get(run.trigram);
-        const bytes = stored ? concatBytes(stored, encodePostings(run.ids, lastPostingId(stored, segmentBase))) : encodePostings(run.ids, segmentBase);
-        isChanged = true;
-        inline.set(run.trigram, bytes);
-        if (bytes.length <= this.inlinePostingBytes) {
-          continue;
-        }
-        // Too long to stay inline: the whole list moves to a record of its own.
-        records.add(run.trigram);
-      }
-      batch.push(run);
-      batchIds += run.ids.length;
-      if (batch.length < this.writeBatchSize && batchIds < this.writeBatchIds) {
-        continue;
-      }
-
-      await flush(batch);
-      batch = [];
-      batchIds = 0;
     }
-    if (batch.length > 0) {
-      await flush(batch);
-    }
-    // A damaged posting record found on the way leaves the segment unknown, and its trigram record deleted.
-    if (!isChanged || this.segmentTrigrams[segment] === null) {
-      return;
-    }
-    const packed = packSegmentTrigrams(inline, records);
-    await this.postingsStore.set(toSegmentKey(segment), packed);
-    this.segmentTrigrams[segment] = packed;
-    this.invalidatePostings();
+    await this.drive(pending.mergeFrom(added, segmentBase));
   }
 
   /**
@@ -690,6 +759,132 @@ export class TrigramIndex {
     }
     // Only the posting records need it, and clearing the cache after a files-store removal costs one re-read.
     this.invalidatePostings();
+  }
+
+  /**
+   * Writes a segment's pending lists: a short list goes inline into the segment's trigram list, a long one into its
+   * own record, extended when the trigram already has one. The lists are merged with the stored inline lists and
+   * compacted in place, and their arrays become the new trigram list, so a segment of CJK notes, with millions of
+   * lists, holds one copy of them. Only the posting records are written here; the caller writes the returned list
+   * after them and before the file records, so it names only records that are complete, and an inline list never
+   * holds an id whose file is not recorded yet.
+   *
+   * @param segment - The segment.
+   * @param base - The segment's trigram list as stored before this build.
+   * @param pending - The lists the build collected, each id above every id of `base`; emptied.
+   * @returns The new list and whether it changed, or `null` when a damaged posting record was found.
+   */
+  private async commitSegment(segment: number, base: SegmentTrigrams, pending: PendingPostings): Promise<MergedSegmentTrigrams | null> {
+    const segmentBase = segment * this.segmentSize;
+    let isChanged = base === EMPTY_SEGMENT_TRIGRAMS;
+    for (let index = 0; index < pending.count && !isChanged; index++) {
+      isChanged = !hasTrigram(base.records, pending.getTrigram(index));
+    }
+    let lists = pending;
+    if (base.inline.length > 0) {
+      // The stored inline lists go first, so the in-place merge extends each with its new ids.
+      lists = new PendingPostings();
+      for (let index = 0; index < base.inline.length; index++) {
+        const bytes = getInlineBytes(base, index);
+        lists.appendEncoded(ensureNonNullable(base.inline[index]), bytes, lastPostingId(bytes, segmentBase));
+      }
+      await this.drive(lists.mergeFrom(pending, segmentBase));
+      pending.clear();
+    }
+    // Grown as records appear: most lists stay inline, so sizing it for every list wasted MiB on CJK text.
+    let newRecords = new Float64Array(INITIAL_RECORD_CAPACITY);
+    let newRecordCount = 0;
+    // A record found damaged on the way marks the segment's list unknown, which a known list was not before.
+    const isKnown = this.segmentTrigrams[segment] !== null;
+    const batch = new PostingWriteBatch();
+    const isBatchFull = (): boolean => batch.isFull(this.writeBatchSize, this.writeBatchIds);
+    const writeBatch = async (): Promise<void> => {
+      await this.writePostingRecords(segment, batch.take());
+    };
+    const steps = lists.compact((trigram, bytes) => {
+      // A trigram found common after its list was collected: its list is never read.
+      if (this.commonTrigrams.has(trigram)) {
+        return false;
+      }
+      if (hasTrigram(base.records, trigram)) {
+        batch.add({ tail: bytes.slice(), trigram }, bytes.length);
+        return false;
+      }
+      if (bytes.length <= this.inlinePostingBytes) {
+        return true;
+      }
+      // Too long to stay inline: the whole list moves to a record of its own, stored at its exact size.
+      if (newRecordCount === newRecords.length) {
+        newRecords = growTypedArray(newRecords, newRecords.length * HALF_DIVISOR);
+      }
+      newRecords[newRecordCount++] = trigram;
+      batch.add({ bytes: bytes.slice(), trigram }, bytes.length);
+      return false;
+    }, isBatchFull);
+    for (let step = steps.next(); !step.done; step = steps.next()) {
+      if (!batch.isEmpty && isBatchFull()) {
+        await writeBatch();
+      }
+      await this.yieldWhenBusy();
+    }
+    if (!batch.isEmpty) {
+      await writeBatch();
+    }
+    // The new records came in ascending order, as the lists did, so the two lists merge in one pass.
+    const records = mergeSortedTrigrams(base.records, newRecords.subarray(0, newRecordCount));
+    releaseTypedArray(newRecords);
+    const taken = lists.take();
+    // Freed now, before the caller stores the list: the put clones it, and both together were the build's peak.
+    lists.release();
+    pending.release();
+    return isKnown && this.segmentTrigrams[segment] === null ? null : { isChanged, trigrams: { inline: taken.trigrams, inlineBytes: taken.bytes, inlineEnds: taken.ends, records } };
+  }
+
+  /**
+   * Adds a collection's document frequencies to the build's, keeping only the trigrams that can still become common.
+   *
+   * A trigram in `f` of the first `n` files reaches the share `s` of the `n'` files read by some later check only if
+   * `f + (n' - n) >= s * n'`, so at most `n' = total` it needs `f >= n - (1 - s) * total`; one below that bound is
+   * dropped, and dropping it only ever misses a list that would be "every file", which costs space, never a result.
+   * A trigram in under half the share of the files read so far is dropped too: it would have to be in nearly every
+   * file from here on. Without the bounds the map held every distinct key of the build, millions on CJK text.
+   *
+   * @param frequencies - The build's document frequencies so far.
+   * @param postings - The collection whose frequencies are added.
+   * @param processedCount - The files read so far, those of the collection included.
+   * @param totalCount - The files the build reads in all.
+   */
+  private countFrequencies(frequencies: Map<number, number>, postings: SegmentPostings, processedCount: number, totalCount: number): void {
+    const isPruning = processedCount >= this.minCommonFiles;
+    const floor = isPruning ? Math.max(processedCount - (1 - this.commonShare) * totalCount, this.commonShare * processedCount / HALF_DIVISOR) : 0;
+    postings.forEachDocumentFrequency((trigram, frequency) => {
+      const total = (frequencies.get(trigram) ?? 0) + frequency;
+      if (total >= floor) {
+        frequencies.set(trigram, total);
+      } else {
+        frequencies.delete(trigram);
+      }
+    });
+    if (!isPruning) {
+      return;
+    }
+    for (const [trigram, frequency] of frequencies) {
+      if (frequency < floor) {
+        frequencies.delete(trigram);
+      }
+    }
+  }
+
+  /**
+   * Runs a generator to its end, giving the event loop a turn whenever the slice is used up.
+   *
+   * @param steps - The generator, which yields between steps.
+   * @returns A promise that resolves once it ends.
+   */
+  private async drive(steps: Generator<void>): Promise<void> {
+    while (!steps.next().done) {
+      await this.yieldWhenBusy();
+    }
   }
 
   private async enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -802,7 +997,11 @@ export class TrigramIndex {
     const frequencies = new Map<number, number>();
     let processedCount = 0;
     let start = 0;
-    let postings: null | SegmentPostings = null;
+    // One collection for every segment and every flush, so its buffers are allocated once per build.
+    const postings = new SegmentPostings({ segmentBase: 0, segmentSize: this.segmentSize });
+    // The segment's lists so far, and the runs of one flush on their way into them.
+    const pending = new PendingPostings();
+    const added = new PendingPostings();
     while (start < files.length) {
       const firstId = this.nextId;
       const segment = Math.floor(firstId / this.segmentSize);
@@ -812,20 +1011,49 @@ export class TrigramIndex {
       this.nextId += chunk.length;
       await this.saveMeta();
 
-      // One collection for every segment, so its buffers are allocated once per build.
-      if (postings) {
+      const base = firstId === segmentBase ? EMPTY_SEGMENT_TRIGRAMS : this.segmentTrigrams[segment] ?? null;
+      pending.clear();
+      if (!base) {
+        // An unknown list stays unknown: writing a partial one would claim the segment holds nothing else.
+        this.segmentTrigrams[segment] = null;
+        this.damagedSegments.add(segment);
+      }
+      postings.reset(segmentBase);
+      let isChanged = firstId === segmentBase;
+      const indexed: IndexedText[] = [];
+      // Reads go in batches, and the collected postings are merged into the pending lists once they hold enough keys
+      // or pairs. Every id of a batch is above every id of the batches before it, so each merge only appends.
+      const batchSize = this.readBatchSize;
+      for (let batchStart = 0; batchStart < chunk.length; batchStart += batchSize) {
+        const batch = chunk.slice(batchStart, batchStart + batchSize);
+        const batchIndexed = await this.readTexts(batch, firstId + batchStart, read, postings);
+        indexed.push(...batchIndexed);
+        processedCount += batchIndexed.length;
+        const isLastBatch = batchStart + batchSize >= chunk.length;
+        if (!isLastBatch && postings.keyCount < this.flushKeys && postings.pairCount < this.flushPairs) {
+          continue;
+        }
+        if (base) {
+          this.countFrequencies(frequencies, postings, processedCount, files.length);
+          await this.findCommonTrigrams(frequencies, processedCount, segment);
+          await this.addRuns({ added, pending, postings, segment });
+        }
         postings.reset(segmentBase);
-      } else {
-        postings = new SegmentPostings({ segmentBase, segmentSize: this.segmentSize });
       }
-      const indexed = await this.readTexts(chunk, firstId, read, postings);
-      processedCount += indexed.length;
-      for (const [trigram, frequency] of postings.getDocumentFrequencies()) {
-        frequencies.set(trigram, (frequencies.get(trigram) ?? 0) + frequency);
-      }
-      await this.findCommonTrigrams(frequencies, processedCount, segment);
 
-      await this.appendPostings(segment, postings, firstId === segmentBase);
+      if (start >= files.length) {
+        // Nothing more to read, so the collection's buffers go before the commit, the build's memory peak.
+        postings.release(segmentBase);
+        added.release();
+      }
+      const merged = base ? await this.commitSegment(segment, base, pending) : null;
+      isChanged ||= merged?.isChanged ?? false;
+      // A damaged posting record found on the way leaves the segment unknown, and its trigram record deleted.
+      if (merged && isChanged && this.segmentTrigrams[segment] !== null) {
+        await this.postingsStore.set(toSegmentKey(segment), merged.trigrams);
+        this.segmentTrigrams[segment] = merged.trigrams;
+        this.invalidatePostings();
+      }
       await this.saveEntries(indexed);
     }
   }
@@ -1033,33 +1261,13 @@ export class TrigramIndex {
     await this.removeEntries(stale);
 
     const oldTrigrams = this.segmentTrigrams[segment];
-    const inline = new Map<number, Uint8Array>();
-    const records: number[] = [];
-    let entries: [string, Uint8Array][] = [];
-    await postings.group(this.pause);
-    for (const run of postings.runs()) {
-      await this.yieldWhenBusy();
-      if (this.commonTrigrams.has(run.trigram)) {
-        continue;
-      }
-      const bytes = encodePostings(run.ids, segmentBase);
-      if (bytes.length <= this.inlinePostingBytes) {
-        inline.set(run.trigram, bytes);
-        continue;
-      }
-      records.push(run.trigram);
-      entries.push([toPostingKey(run.trigram, segment), bytes]);
-      if (entries.length !== this.writeBatchSize) {
-        continue;
-      }
-
-      await this.postingsStore.commit({ entries });
-      entries = [];
-    }
-    await this.postingsStore.commit({ entries });
-    this.invalidatePostings();
+    // Committed over an empty list, every record is written whole, over whatever the old list named.
+    const pending = new PendingPostings();
+    await this.addRuns({ added: new PendingPostings(), pending, postings, segment });
+    postings.release(segmentBase);
+    const merged = ensureNonNullable(await this.commitSegment(segment, EMPTY_SEGMENT_TRIGRAMS, pending));
     // The new trigram record goes first: until it is written, the old one may still name a record deleted below.
-    const newTrigrams = packSegmentTrigrams(inline, records);
+    const newTrigrams = merged.trigrams;
     await this.postingsStore.set(toSegmentKey(segment), newTrigrams);
     this.segmentTrigrams[segment] = newTrigrams;
     this.invalidatePostings();
@@ -1111,6 +1319,37 @@ export class TrigramIndex {
       version: SCHEMA_VERSION
     };
     await this.filesStore.set(META_KEY, meta);
+  }
+
+  /**
+   * Writes posting records in one transaction: a whole list, or new ids appended to the stored record.
+   *
+   * @param segment - The segment.
+   * @param writes - The records.
+   * @returns A promise that resolves once the records commit.
+   */
+  private async writePostingRecords(segment: number, writes: readonly PendingPostingWrite[]): Promise<void> {
+    const segmentBase = segment * this.segmentSize;
+    const entries = await Promise.all(writes.map(async (write): Promise<[string, Uint8Array]> => {
+      const key = toPostingKey(write.trigram, segment);
+      if (write.bytes) {
+        return [key, write.bytes];
+      }
+      const tail = ensureNonNullable(write.tail);
+      const stored = await this.postingsStore.get(key);
+      if (stored === undefined) {
+        return [key, tail];
+      }
+      const storedIds = decodeCheckedPostings({ bytes: stored, maxExclusive: segmentBase + this.segmentSize, min: segmentBase });
+      if (storedIds === null || !isTypedArray(stored, 'Uint8Array')) {
+        await this.markDamaged(segment, `posting record ${key}`);
+        return [key, tail];
+      }
+      // Every new id is above every stored one, so the new deltas simply continue the stored list.
+      return [key, concatBytes(stored, rebasePostings(tail, segmentBase, storedIds.at(-1) ?? segmentBase))];
+    }));
+    await this.postingsStore.commit({ entries });
+    this.invalidatePostings();
   }
 
   /**
@@ -1220,19 +1459,22 @@ function lastPostingId(bytes: Uint8Array, base: number): number {
   return ensureNonNullable(ids[count - 1]);
 }
 
-function packSegmentTrigrams(inline: ReadonlyMap<number, Uint8Array>, records: Iterable<number>): SegmentTrigrams {
-  const inlineTrigrams = Float64Array.from(inline.keys()).sort();
-  const inlineEnds = new Uint32Array(inlineTrigrams.length);
-  let length = 0;
-  for (const [index, trigram] of inlineTrigrams.entries()) {
-    length += ensureNonNullable(inline.get(trigram)).length;
-    inlineEnds[index] = length;
+/**
+ * Merges two ascending, disjoint trigram lists.
+ *
+ * @param left - One list.
+ * @param right - The other.
+ * @returns Both, ascending.
+ */
+function mergeSortedTrigrams(left: Float64Array, right: Float64Array): Float64Array {
+  const merged = new Float64Array(left.length + right.length);
+  let leftIndex = 0;
+  let rightIndex = 0;
+  for (let index = 0; index < merged.length; index++) {
+    const isLeft = rightIndex >= right.length || (leftIndex < left.length && ensureNonNullable(left[leftIndex]) < ensureNonNullable(right[rightIndex]));
+    merged[index] = ensureNonNullable(isLeft ? left[leftIndex++] : right[rightIndex++]);
   }
-  const inlineBytes = new Uint8Array(length);
-  for (const [index, trigram] of inlineTrigrams.entries()) {
-    inlineBytes.set(ensureNonNullable(inline.get(trigram)), index === 0 ? 0 : ensureNonNullable(inlineEnds[index - 1]));
-  }
-  return { inline: inlineTrigrams, inlineBytes, inlineEnds, records: Float64Array.from(records).sort() };
+  return merged;
 }
 
 function parseFileEntry(value: unknown, nextId: number): FileEntry | null {
@@ -1327,20 +1569,6 @@ function toCompactedKey(segment: number): string {
 
 function toFileKey(path: string): string {
   return `${FILE_KEY_PREFIX}${path}`;
-}
-
-/**
- * Lists a segment's inline posting lists by trigram, as views into its record.
- *
- * @param trigrams - The segment's trigrams.
- * @returns The inline lists.
- */
-function toInlineMap(trigrams: SegmentTrigrams): Map<number, Uint8Array> {
-  const inline = new Map<number, Uint8Array>();
-  for (const [index, trigram] of trigrams.inline.entries()) {
-    inline.set(trigram, getInlineBytes(trigrams, index));
-  }
-  return inline;
 }
 
 function toPostingKey(trigram: number, segment: number): string {

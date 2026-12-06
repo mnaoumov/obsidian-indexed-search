@@ -5,7 +5,9 @@
  *
  * The build reads files in segments of `segmentSize`. Each segment's postings are collected as packed
  * `(trigram id, local file id)` doubles in one typed array, sorted, and written as one record per
- * `[trigram, segment]` holding delta varints, in one transaction per segment. A query reads, per trigram, the
+ * `[trigram, segment]` holding delta varints, in transactions of at most {@link PUTS_PER_TRANSACTION} records. One
+ * transaction per segment was the first design; a segment of CJK notes has about 2 million records, and that one
+ * transaction ran the build past its 600 s call timeout (2026-12-05). A query reads, per trigram, the
  * key range `[trigram, *]`, which returns every segment's record in ascending id order. Trigrams found in at
  * least `commonShare` of the files are deleted after the build and treated as "every file".
  */
@@ -91,6 +93,7 @@ const LOCAL_ID_RADIX = 65_536;
 const META_KEY = 'meta';
 const META_STORE = 'meta';
 const POSTINGS_STORE = 'postings';
+const PUTS_PER_TRANSACTION = 1024;
 const TRIGRAM_LENGTH = 3;
 
 /**
@@ -191,11 +194,18 @@ class TrigramIndexBuilder {
   private async writeSegment(segment: number, segmentFiles: readonly IndexedFile[]): Promise<void> {
     const segmentBase = segment * this.segmentSize;
     const sorted = this.pairs.subarray(0, this.pairCount).sort();
-    const transaction = this.database.transaction([POSTINGS_STORE, FILES_STORE], 'readwrite');
-    const postingsStore = transaction.objectStore(POSTINGS_STORE);
+    let transaction = this.database.transaction([POSTINGS_STORE, FILES_STORE], 'readwrite');
+    let postingsStore = transaction.objectStore(POSTINGS_STORE);
+    let putCount = 0;
     const ids = new Uint32Array(segmentFiles.length);
     let runStart = 0;
     while (runStart < this.pairCount) {
+      if (putCount === PUTS_PER_TRANSACTION) {
+        await transactionToPromise(transaction);
+        transaction = this.database.transaction([POSTINGS_STORE, FILES_STORE], 'readwrite');
+        postingsStore = transaction.objectStore(POSTINGS_STORE);
+        putCount = 0;
+      }
       const denseId = Math.floor((sorted[runStart] ?? 0) / LOCAL_ID_RADIX);
       let runEnd = runStart;
       while (runEnd < this.pairCount && Math.floor((sorted[runEnd] ?? 0) / LOCAL_ID_RADIX) === denseId) {
@@ -204,6 +214,7 @@ class TrigramIndexBuilder {
       }
       const bytes = encodePostings(ids.subarray(0, runEnd - runStart), 0);
       postingsStore.put(bytes, [this.trigramKeys[denseId] ?? 0, segment]);
+      putCount++;
       this.postingBytes += bytes.length;
       this.postingCount += runEnd - runStart;
       this.recordCount++;

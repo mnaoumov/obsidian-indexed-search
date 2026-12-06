@@ -13,12 +13,31 @@ import type {
 } from './trigram-index-engine.ts';
 
 /**
+ * A step run in the renderer longer than one call may last, polled from Node.
+ */
+export interface BenchmarkJob {
+  /**
+   * Why it failed, once it has.
+   */
+  readonly error?: string;
+  /**
+   * Whether it has ended, either way.
+   */
+  readonly isDone: boolean;
+  /**
+   * What it returned, once it has.
+   */
+  readonly result?: unknown;
+}
+
+/**
  * The benchmark's state across callbacks.
  */
 export class BenchmarkState {
   private bruteScan: BruteScanEngine | null = null;
   private readonly coreResults = new Map<string, string[]>();
   private files: IndexedFile[] = [];
+  private readonly jobs = new Map<string, BenchmarkJob>();
   private trigramIndex: null | TrigramIndexEngine = null;
 
   /**
@@ -50,6 +69,20 @@ export class BenchmarkState {
    */
   public getFiles(): IndexedFile[] {
     return this.files;
+  }
+
+  /**
+   * Returns how a job started by {@link startJob} stands.
+   *
+   * @param name - The job's name.
+   * @returns Its state.
+   */
+  public getJob(name: string): BenchmarkJob {
+    const job = this.jobs.get(name);
+    if (!job) {
+      throw new Error(`No job ${name} was started`);
+    }
+    return job;
   }
 
   /**
@@ -99,5 +132,22 @@ export class BenchmarkState {
    */
   public setTrigramIndex(engine: null | TrigramIndexEngine): void {
     this.trigramIndex = engine;
+  }
+
+  /**
+   * Starts a job and returns at once; {@link getJob} tells when it ends.
+   *
+   * @param name - The job's name; a job of the same name started before is forgotten.
+   * @param run - The work.
+   */
+  public startJob(name: string, run: () => Promise<unknown>): void {
+    this.jobs.set(name, { isDone: false });
+    run()
+      .then((result: unknown) => {
+        this.jobs.set(name, { isDone: true, result });
+      })
+      .catch((error: unknown) => {
+        this.jobs.set(name, { error: error instanceof Error ? error.stack ?? error.message : String(error), isDone: true });
+      });
   }
 }

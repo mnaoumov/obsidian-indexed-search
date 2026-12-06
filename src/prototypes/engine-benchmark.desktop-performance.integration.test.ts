@@ -2,7 +2,10 @@ import type { TFile } from 'obsidian';
 
 import { waitForPerformanceVaultScan } from '@mnaoumov/obsidian-dev-toolkit/test-runners/performance-vault-scan';
 import process from 'node:process';
-import { evalInObsidian } from 'obsidian-integration-testing';
+import {
+  evalInObsidian,
+  pollInObsidian
+} from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
 import {
   afterAll,
@@ -14,6 +17,7 @@ import {
 
 import type { BenchmarkApi } from './benchmark-entry.ts';
 import type { BruteScanTerm } from './brute-scan-engine.ts';
+import type { TrigramBuildStats } from './trigram-index-engine.ts';
 
 import { PERFORMANCE_FILE_COUNT } from '../../scripts/helpers/performance-vault-shape.ts';
 import {
@@ -58,8 +62,16 @@ interface EngineQueryRun {
   readonly missingFromCandidates: string[];
 }
 
+interface TrigramBuildResult {
+  readonly stats: TrigramBuildStats;
+}
+
 const PLUGIN_ID = 'indexed-search';
 const SCAN_TIMEOUT_IN_MILLISECONDS = 900_000;
+// The prototype's build of the corpus with a CJK share. A single call may last 600 s, which it passed (2026-12-05), so
+// It runs as a job polled from Node.
+const TRIGRAM_BUILD_TIMEOUT_IN_MILLISECONDS = 1_800_000;
+const TRIGRAM_BUILD_POLL_INTERVAL_IN_MILLISECONDS = 2000;
 const CORE_RUNS = 3;
 const CANDIDATE_RUNS = 5;
 const TRIGRAM_DATABASE_NAME = 'indexed-search-benchmark-trigrams';
@@ -162,37 +174,54 @@ describe('engine benchmark on the 37,000-note corpus', () => {
   });
 
   it('builds the trigram index', async () => {
-    const buildResult = await evalInObsidian({
-      async callback({ app, commonShare, databaseName, segmentSize }) {
+    const job = await pollInObsidian({
+      input: { commonShare: TRIGRAM_COMMON_SHARE, databaseName: TRIGRAM_DATABASE_NAME, segmentSize: TRIGRAM_SEGMENT_SIZE },
+      intervalInMilliseconds: TRIGRAM_BUILD_POLL_INTERVAL_IN_MILLISECONDS,
+      poll() {
         const api = window.indexedSearchBenchmark?.benchmarkApi;
         if (!api) {
           throw new Error('Benchmark bundle not loaded');
         }
-        await api.TrigramIndexEngine.deleteDatabase(databaseName);
-        api.collectGarbage();
-        const before = api.measureMemory();
-        const storageBefore = await navigator.storage.estimate();
-        const engine = new api.TrigramIndexEngine({ commonShare, databaseName, segmentSize });
-        const startTime = performance.now();
-        const { peak, result: stats } = await api.withPeakMemory(async () =>
-          engine.build(api.state.getFiles(), async (path) => {
-            const file = app.vault.getFileByPath(path);
-            return file ? app.vault.cachedRead(file) : '';
-          })
-        );
-        const buildInMilliseconds = performance.now() - startTime;
-        api.state.setTrigramIndex(engine);
-        api.collectGarbage();
-        const after = api.measureMemory();
-        const storageAfter = await navigator.storage.estimate();
-        return { after, before, buildInMilliseconds, peak, stats, storageUsageDelta: (storageAfter.usage ?? 0) - (storageBefore.usage ?? 0) };
+        return api.state.getJob('trigramBuild');
       },
-      input: { commonShare: TRIGRAM_COMMON_SHARE, databaseName: TRIGRAM_DATABASE_NAME, segmentSize: TRIGRAM_SEGMENT_SIZE },
+      start({ app, commonShare, databaseName, segmentSize }) {
+        const api = window.indexedSearchBenchmark?.benchmarkApi;
+        if (!api) {
+          throw new Error('Benchmark bundle not loaded');
+        }
+        api.state.startJob('trigramBuild', async () => {
+          await api.TrigramIndexEngine.deleteDatabase(databaseName);
+          api.collectGarbage();
+          const before = api.measureMemory();
+          const storageBefore = await navigator.storage.estimate();
+          const engine = new api.TrigramIndexEngine({ commonShare, databaseName, segmentSize });
+          const startTime = performance.now();
+          const { peak, result: stats } = await api.withPeakMemory(async () =>
+            engine.build(api.state.getFiles(), async (path) => {
+              const file = app.vault.getFileByPath(path);
+              return file ? app.vault.cachedRead(file) : '';
+            })
+          );
+          const buildInMilliseconds = performance.now() - startTime;
+          api.state.setTrigramIndex(engine);
+          api.collectGarbage();
+          const after = api.measureMemory();
+          const storageAfter = await navigator.storage.estimate();
+          return { after, before, buildInMilliseconds, peak, stats, storageUsageDelta: (storageAfter.usage ?? 0) - (storageBefore.usage ?? 0) };
+        });
+      },
+      timeoutInMilliseconds: TRIGRAM_BUILD_TIMEOUT_IN_MILLISECONDS,
+      timeoutMessage: 'the prototype trigram build did not finish',
+      until: (state) => state.isDone,
       vaultPath
     });
+    if (job.error !== undefined) {
+      throw new Error(`The prototype trigram build failed: ${job.error}`);
+    }
+    const buildResult = job.result as TrigramBuildResult;
     results.set('trigramBuild', buildResult);
     expect(buildResult.stats.distinctTrigramCount).toBeGreaterThan(0);
-  });
+  }, TRIGRAM_BUILD_TIMEOUT_IN_MILLISECONDS);
 
   it('queries the trigram index', async () => {
     const queryResults: EngineQueryResult[] = [];
