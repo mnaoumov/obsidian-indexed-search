@@ -24,6 +24,7 @@ import {
   settleMemory,
   withPeakMemory
 } from './desktop-memory.ts';
+import { withMainThreadStalls } from './main-thread-stalls.ts';
 import { TrigramIndexEngine } from './trigram-index-engine.ts';
 
 /**
@@ -41,6 +42,7 @@ export const benchmarkApi = {
   settleMemory,
   state: new BenchmarkState(),
   TrigramIndexEngine,
+  withMainThreadStalls,
   withPeakMemory
 };
 

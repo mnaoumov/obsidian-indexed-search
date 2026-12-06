@@ -337,6 +337,43 @@ describe('TrigramIndex', () => {
     expect(flushedKeys.sort()).toEqual(wholeKeys.sort());
   });
 
+  it('rebuilds a segment in several flushes once it collects more keys than flushKeys, with the same candidates and records', async () => {
+    const texts: Record<string, string> = {};
+    for (let index = 0; index < 8; index++) {
+      texts[`note-${String(index)}.md`] = `shared words ${String(index % 3)} quill${String(index % 5)}wort lantern${'x'.repeat(index % 4)}`;
+    }
+    const vault = new FakeVault(texts);
+    const flushed = await openHarness(new IDBFactory(), { ...INLINE_SEGMENT, flushKeys: 1, readBatchSize: 2, segmentSize: 8 });
+    const pairFlushed = await openHarness(new IDBFactory(), { ...INLINE_SEGMENT, flushPairs: 1, readBatchSize: 2, segmentSize: 8 });
+    // Read in small batches, but under both bounds: merged once, like the rebuild in one piece.
+    const batched = await openHarness(new IDBFactory(), { ...INLINE_SEGMENT, readBatchSize: 2, segmentSize: 8 });
+    const whole = await openHarness(new IDBFactory(), { ...INLINE_SEGMENT, segmentSize: 8 });
+    const harnesses = [flushed, pairFlushed, batched, whole];
+    for (const harness of harnesses) {
+      await harness.index.sync(vault.list(), vault.read);
+    }
+    // Two of the eight ids die, so `maintain` rebuilds segment 0 from its six live files.
+    vault.write('note-1.md', 'rewritten once quill1wort');
+    vault.write('note-6.md', 'rewritten twice');
+    for (const harness of harnesses) {
+      await harness.index.sync(vault.list(), vault.read);
+      await harness.index.maintain(vault.read, vault.stat);
+      expect(harness.logs.filter((line) => line.startsWith('Rebuilt segment 0'))).toHaveLength(1);
+    }
+
+    for (const term of ['shared', 'quill1wort', 'quill3wort', 'wort', 'ds 2', 'rewritten', `lantern${'x'.repeat(3)}`, 'absent']) {
+      expect(await candidatePaths(flushed.index, vault, term)).toEqual(vault.matching(term));
+      for (const harness of [pairFlushed, batched, whole]) {
+        expect(await candidatePaths(harness.index, vault, term)).toEqual(await candidatePaths(flushed.index, vault, term));
+      }
+    }
+    const wholeKeys = await storedKeys(whole.postingsStore);
+    for (const harness of [flushed, pairFlushed, batched]) {
+      const keys = await storedKeys(harness.postingsStore);
+      expect(keys.sort()).toEqual(wholeKeys.sort());
+    }
+  });
+
   it('drops a list collected mid-segment once its trigram turns out common, writing nothing for it', async () => {
     const texts: Record<string, string> = {};
     for (let index = 0; index < 8; index++) {
