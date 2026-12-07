@@ -12,6 +12,7 @@
     "build:clean": "jiti scripts/build-clean.ts",
     "build:compile": "jiti scripts/build-compile.ts",
     "capture:screenshots": "jiti scripts/capture-screenshots.ts",
+    "check:dependencies": "jiti scripts/check-dependencies.ts",
     "commit": "jiti scripts/commit.ts",
     "dev": "jiti scripts/dev.ts",
     "find-overexposed": "jiti scripts/find-overexposed.ts",
@@ -47,6 +48,7 @@
     },
     "@puppeteer/browsers": "^3.3.0",
     "deepmerge-ts": "^8.0.2",
+    "eslint": "$eslint",
     "eslint-plugin-tsdoc": {
       "minimatch": "^11.0.5"
     },
@@ -87,5 +89,12 @@
     "typescript": "6.0.3",
     "typescript-eslint": "^8.74.0",
     "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "@parcel/watcher": false,
+    "dprint": false,
+    "edgedriver": false,
+    "esbuild": false,
+    "geckodriver": false
   }
 }
