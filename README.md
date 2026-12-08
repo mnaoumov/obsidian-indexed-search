@@ -2,49 +2,92 @@
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/mnaoumov) [![GitHub release](https://img.shields.io/github/v/release/mnaoumov/obsidian-indexed-search)](https://github.com/mnaoumov/obsidian-indexed-search/releases) [![Obsidian downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fobsidianmd%2Fobsidian-releases%2Fmaster%2Fcommunity-plugin-stats.json&query=%24%5B%27indexed-search%27%5D.downloads&label=Obsidian%20downloads)](https://community.obsidian.md/plugins/indexed-search) [![Minimum Obsidian version](https://img.shields.io/github/manifest-json/minAppVersion/mnaoumov/obsidian-indexed-search?label=Obsidian)](https://github.com/mnaoumov/obsidian-indexed-search/blob/main/manifest.json) [![CI](https://img.shields.io/github/actions/workflow/status/mnaoumov/obsidian-indexed-search/ci.yml?branch=main&label=CI)](https://github.com/mnaoumov/obsidian-indexed-search/actions/workflows/ci.yml) [![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/mnaoumov/obsidian-indexed-search)
 
-Core Search has no index: every query reads every note in the vault and runs its matcher on each one. On a vault of tens of thousands of notes that is half a second to a second per query, every time. The fast search plugins answer in a search box of their own, with their own query language and their own, different results.
+Makes Obsidian's core Search fast on large vaults, with exactly the results core gives.
 
-`Indexed Search` keeps core Search and makes it fast. It keeps a trigram index of your notes in IndexedDB and, for each query, hands core Search only the notes that can possibly match, so core reads and checks those instead of the whole vault. The pane, the query syntax and the matcher are core's own, so the results are exactly the ones core Search gives without the plugin. On a 37,000-note vault, queries came back 4 to 5 times faster. The index lives outside memory, adds nothing measurable to it at rest, and survives a restart or a crash without a rebuild. While the first index is built, Obsidian stays responsive, because the build hands the window back every 16 ms.
+<!-- markdownlint-disable MD033 -->
+
+<a href="https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/images/films/search-narrowed.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/mnaoumov/obsidian-indexed-search/HEAD/images/films/search-narrowed.png"><img src="images/films/search-narrowed.gif" alt="Core Search runs a plain query, then an OR query with a regex, reading only the notes the index cannot rule out, and the settings tab shows the switch that turns narrowing off" width="600"></picture></a>
+
+<!-- markdownlint-enable MD033 -->
+
+- Core Search reads only the notes a query can match, so queries on a 37,000-note vault come back 4 to 5 times faster.
+- Core's own pane, query syntax and matcher, so the results are exactly the ones core Search gives without the plugin.
+- A trigram index in IndexedDB, outside memory, that survives a restart or a crash without a rebuild.
+- Short Chinese, Japanese and Korean words narrow too.
+- A typed API that answers a core Search query for other plugins and scripts.
+
+## Quick start
+
+1. Install the plugin from [the official Community Plugins repository](https://community.obsidian.md/plugins/indexed-search) and enable it.
+2. Let the first index build: about a minute and a half on a 37,000-note vault, while Obsidian stays responsive and searches stay correct.
+3. Search in the Search pane as you always do: every query is narrowed, with nothing to configure.
+
+The documentation is an interactive demo vault, with buttons that run searches in the Search pane. You can open it by:
+
+1. [Browsing it online](https://mnaoumov.dev/obsidian-indexed-search/), with nothing installed.
+2. Running the `Indexed Search: Open demo vault` command, on desktop.
+3. Downloading `indexed-search-demo-vault.zip` from the [Releases](https://github.com/mnaoumov/obsidian-indexed-search/releases).
+
+## Feature tour
+
+### Core Search, narrowed
+
+Core Search has no index: every query reads every note and runs its matcher on each one. This plugin keeps every note's trigrams, its three-character sequences, in an index. A note can contain `lantern` only if it contains `lan`, `ant`, `nte`, `ter` and `ern`, so every note missing one of them is skipped unread, and core reads and checks only the notes left.
 
 <!-- markdownlint-disable MD033 -->
 
 <a href="https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/images/screenshots/screenshot-desktop-1.png"><img src="images/screenshots/screenshot-desktop-1.png" alt="Core Search reads only the notes that can match" width="600"></a>
 
-<details>
-<summary>More screenshots</summary>
+<!-- markdownlint-enable MD033 -->
 
-<div>
+More: [Core Search, narrowed](https://mnaoumov.dev/obsidian-indexed-search/guides/core-search-narrowed/)
+
+### The same query language
+
+Plain terms, phrases, `OR`, `-`, parentheses, regular expressions, `file:`, `path:`, `tag:`, `content:`, `match-case:` and `ignore-case:` all narrow, and so does a one- or two-character Chinese, Japanese or Korean word such as `会议`. A query part the index cannot check, such as a property or `line:`, leaves core to read every note, as it does without the plugin.
+
+<!-- markdownlint-disable MD033 -->
+
 <a href="https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/images/screenshots/screenshot-desktop-2.png"><img src="images/screenshots/screenshot-desktop-2.png" alt="Same query syntax, same results" width="600"></a>
-<a href="https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/images/screenshots/screenshot-desktop-3.png"><img src="images/screenshots/screenshot-desktop-3.png" alt="Turn narrowing off to compare" width="600"></a>
-<a href="https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/images/screenshots/screenshot-mobile-1.png"><img src="images/screenshots/screenshot-mobile-1.png" alt="Core Search reads only the notes that can match" width="270"></a>
-<a href="https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/images/screenshots/screenshot-mobile-2.png"><img src="images/screenshots/screenshot-mobile-2.png" alt="Same query syntax, same results" width="270"></a>
-<a href="https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/images/screenshots/screenshot-mobile-3.png"><img src="images/screenshots/screenshot-mobile-3.png" alt="Turn narrowing off to compare" width="270"></a>
-</div>
-
-</details>
 
 <!-- markdownlint-enable MD033 -->
 
-## Demo vault
+More: [Same query language](https://mnaoumov.dev/obsidian-indexed-search/guides/core-search-narrowed/#same-query-language)
 
-**The documentation is a demo vault.** Every feature has a note that explains what it does and why you would want it, with a button that runs a search in the Search pane so you can watch it happen.
+### Exactly core's results
 
-**[Start reading here](<./demo-vault/00 Start.md>)** — it is plain markdown, so it works on `GitHub` with nothing installed.
+The index only ever rules notes out, and core's own matcher decides. Canvas files, attachments, notes edited since they were indexed and notes not indexed yet always stay in, and a note edited while a search runs is checked again. The index lives in IndexedDB, adds nothing measurable to memory at rest, and on restart reads only the notes that changed.
 
-A copy of the vault ships with every release. You can access it via any of the following:
+More: [Why the results never change](https://mnaoumov.dev/obsidian-indexed-search/guides/core-search-narrowed/#why-the-results-never-change)
 
-1. Running the `Indexed Search: Open demo vault` command, on desktop. The command is not available on mobile, so use the next option there.
-2. Downloading `indexed-search-demo-vault.zip` from the [Releases](https://github.com/mnaoumov/obsidian-indexed-search/releases). It unzips into a single `indexed-search-demo-vault-<version>` folder.
-3. Browsing its source in [`demo-vault/`](./demo-vault/README.md) in this repository.
+### Settings
 
-## What it does
+One switch turns narrowing off, with no restart, so you can time core Search alone. An opt-in setting searches `Excalidraw` drawings as if their drawing data were blank, so a short word no longer lists drawings whose base64 data holds it only by chance.
 
-1. **Narrows core Search**: for every query typed into the Search pane, core reads only the notes the index cannot rule out. A note can contain `lantern` only if it contains `lan`, `ant`, `nte`, `ter` and `ern`, so every note missing one of them is skipped unread: see [Core Search, narrowed](<./demo-vault/01 Core Search, narrowed.md>).
-2. **The same query language**: plain terms, phrases, `OR`, `-`, parentheses, regular expressions, `file:`, `path:`, `tag:`, `content:`, `match-case:` and `ignore-case:` all narrow. So does a one- or two-character Chinese, Japanese or Korean word such as `会议`, which the index keeps by single characters and pairs. Any query part the index cannot check, such as any other term of one or two characters, `/\d+/`, a property or `line:`, leaves core to read every note, as it does without the plugin.
-3. **Exactly core's results**: the index only ever rules notes out, and core's own matcher decides. The one opt-in exception is the `Excalidraw` setting below. Canvas files, attachments, notes edited since they were indexed and notes not indexed yet always stay in, and a note edited while a search runs is checked again.
-4. **A persistent index**: the index is kept in IndexedDB, one small record per trigram and segment of notes, never in the heap. It is built once, in about a minute and a half on a 37,000-note vault, and kept current as notes change; on restart only the notes that changed are read again. A crash or a forced quit loses at most the last batch.
-5. **Optional: ignore `Excalidraw` drawing data**: an `Excalidraw` note keeps its drawing as base64 or JSON text, which core Search matches, so a short word lists drawings that only hold it by chance. The `shouldIgnoreExcalidrawDrawings` setting, off by default, searches those notes as if that data block were blank; their text elements are still found.
-6. **A switch to compare**: the `shouldNarrowSearch` setting turns narrowing off, with no restart, so you can time core Search alone or rule the plugin out. Every setting is listed by its `data.json` key in [Settings](<./demo-vault/02 Settings.md>).
+<!-- markdownlint-disable MD033 -->
+
+<a href="https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/images/screenshots/screenshot-desktop-3.png"><img src="images/screenshots/screenshot-desktop-3.png" alt="Turn narrowing off to compare" width="600"></a>
+
+<!-- markdownlint-enable MD033 -->
+
+More: [Settings](https://mnaoumov.dev/obsidian-indexed-search/guides/settings/)
+
+### For plugin developers
+
+A typed API (contract `1.0.0`) answers a query written in core Search's own syntax with exactly the files core Search lists, because core's own parser and matcher decide.
+
+More: [For plugin developers](https://mnaoumov.dev/obsidian-indexed-search/guides/for-plugin-developers/)
+
+## Documentation
+
+- [Documentation](https://mnaoumov.dev/obsidian-indexed-search/): the demo vault as a website, one guide per feature.
+- [Core Search, narrowed](https://mnaoumov.dev/obsidian-indexed-search/guides/core-search-narrowed/): how the index narrows, which query parts narrow, and when the index steps aside.
+- [Settings](https://mnaoumov.dev/obsidian-indexed-search/guides/settings/): every setting, by the key it is stored under.
+- [For plugin developers](https://mnaoumov.dev/obsidian-indexed-search/guides/for-plugin-developers/): the search API, declared in [`api.d.ts`](https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/api.d.ts) with its contract in [`api-contract.ts`](https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/api-contract.ts).
+- [Debugging](https://mnaoumov.dev/obsidian-lib/guides/debugging/): debug messages for this plugin (id: `indexed-search`) are hidden by default.
+- [Changelog](https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/CHANGELOG.md)
+- [Contributing](https://github.com/mnaoumov/obsidian-indexed-search/blob/HEAD/CONTRIBUTING.md)
+- [Beta versions](https://github.com/mnaoumov/obsidian-indexed-search/releases): install the latest beta with [BRAT](https://community.obsidian.md/plugins/obsidian42-brat), by clicking [Install via BRAT](https://intradeus.github.io/http-protocol-redirector?r=obsidian://brat?plugin=https://github.com/mnaoumov/obsidian-indexed-search).
 
 ## See also
 
@@ -74,36 +117,6 @@ A copy of the vault ships with every release. You can access it via any of the f
 | [`VaultDex`](https://community.obsidian.md/plugins/vaultdex) | relevance-scored full-text search with PARA filters and its own operators | Same goal, different engine: core Search's query language and results |
 
 Last searched for similar plugins on 2026-11-27.
-
-## For plugin developers
-
-`Indexed Search` publishes a typed API (contract `1.0.0`) whose `search(query)` answers a query written in core Search's own syntax with exactly the files core Search lists, because core's own parser and matcher decide. It is declared in [`api.d.ts`](./api.d.ts) with its contract in [`api-contract.ts`](./api-contract.ts). How to reach it, its options and what a hit carries are in [03 For plugin developers](<./demo-vault/03 For plugin developers.md>).
-
-## Installation
-
-The plugin is available in [the official Community Plugins repository](https://community.obsidian.md/plugins/indexed-search).
-
-### Beta versions
-
-To install the latest beta release of this plugin (regardless if it is available in [the official Community Plugins repository](https://community.obsidian.md) or not), follow these steps:
-
-1. Ensure you have the [BRAT plugin](https://community.obsidian.md/plugins/obsidian42-brat) installed and enabled.
-2. Click [Install via BRAT](https://intradeus.github.io/http-protocol-redirector?r=obsidian://brat?plugin=https://github.com/mnaoumov/obsidian-indexed-search).
-3. An Obsidian pop-up window should appear. In the window, click the `Add plugin` button once and wait a few seconds for the plugin to install.
-
-## Debugging
-
-By default, debug messages for this plugin (id: `indexed-search`) are hidden.
-
-If you need to enable them, refer to the [documentation](https://mnaoumov.dev/obsidian-lib/guides/debugging/).
-
-## Changelog
-
-All notable changes to this project will be documented in the [CHANGELOG](./CHANGELOG.md).
-
-## Contributing
-
-Contributions are welcome — see [CONTRIBUTING](./CONTRIBUTING.md) to get set up.
 
 ## Support
 
