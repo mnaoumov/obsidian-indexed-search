@@ -36,6 +36,11 @@ The repo was generated on 2026-10-26 with `create-obsidian-plugin` (preset `all-
 
 **Released and listed:** 1.0.0 (commit `1ab4e6c`) is live in the community directory at <https://community.obsidian.md/plugins/indexed-search>. Its automated review (read 2026-11-06) is Satisfactory with 7 issues and no manifest or README finding: Medium `fs` and Electron IPC, from the demo-vault opener `@mnaoumov/obsidian-lib` bundles; Info for the demo-vault zip as an extra release file, vault enumeration (inherent to the index), one network call, and the malware and network scans being unavailable. None needs a change.
 
+## The documentation site
+
+- **`https://mnaoumov.dev/obsidian-indexed-search/` is the demo vault, built by `npm run docs:build`** (`@mnaoumov/obsidian-dev-toolkit`'s `buildPluginDocsSite`, configured in `scripts/docs-site-config.ts`). `00 Start.md` is the index and every other root note a guide page, so the README's `More:` and Documentation links point at `guides/<slug>/`, the slug being the note name without its number (`core-search-narrowed`, `settings`, `for-plugin-developers`). Rename a note and those links break.
+- **`.github/workflows/build-pages.yml` deploys it** on a published release and on a manual dispatch from `main` (`gh workflow run build-pages.yml --ref main`). Pages takes its source from `GitHub Actions`. The build owns `docs/src/content/docs/index.md`, `guides/`, `vault/`, `docs/public/vault-files/` and `docs/public/og/`, all gitignored.
+
 ## Design
 
 ### Identical results, by construction
