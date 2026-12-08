@@ -109,7 +109,10 @@
     "zipf",
     "zqxjresetzqxj",
     "σοφος",
-    "журавлина"
+    "журавлина",
+    "linecap",
+    "resvg",
+    "satteri"
   ],
   "ignoreRegExpList": [
     "/GHSA(-[0-9a-z]{4}){3}/g",
