@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## 1.3.0
+
+This release has 1 new feature, 4 improvements and 2 documentation changes. 10 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+
+### New
+
+- **settings:** link the update notice straight to the repository changelog
+
+### Improved
+
+- wait for the metadata cache before the startup index recheck
+- **index:** rebuild a trigram segment in bounded batches, like the build
+- **index:** keep the trigram build inside its memory budget on CJK text
+- **index:** keep the trigram build's peak memory inside its budget
+
+### Documentation
+
+- **readme:** move to the four-audience shape with the search-narrowed film as hero
+- build the documentation site from the demo vault
+
 ## 1.2.0
 
 This release has 1 new feature, 1 fix, 2 improvements and 7 documentation changes. 7 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
