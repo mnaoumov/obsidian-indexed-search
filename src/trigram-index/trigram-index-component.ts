@@ -3,17 +3,24 @@
  *
  * Keeps the vault's trigram index current while the plugin is loaded.
  *
- * At layout ready it opens the index, rechecks it against the vault's Markdown files by mtime and size, and
- * rebuilds whatever is damaged or mostly dead. From then on every create, modify, delete and rename reaches it. A
+ * At layout ready it starts following the vault's changes. Once Obsidian's metadata cache has finished indexing, it
+ * opens the index, rechecks it against the vault's Markdown files by mtime and size, and rebuilds whatever is damaged
+ * or mostly dead, so the two never index the vault at once. A long build or rebuild waits again whenever the metadata
+ * cache starts indexing anew. From then on every create, modify, delete and rename reaches it. A
  * changed file stays a candidate from the moment its stats change, because the index vouches only for a file
  * whose stats match its record, so a query never waits for an update to land.
  */
 
+import type { LayoutReadyWorkspace } from '@obsidian-typings/obsidian-public-latest';
 import type { App } from 'obsidian';
 
-import { LayoutReadyComponent } from '@mnaoumov/obsidian-lib/components/layout-ready-component';
+import { MetadataCacheReadyComponent } from '@mnaoumov/obsidian-lib/components/metadata-cache-ready-component';
 import { LocalDataStore } from '@mnaoumov/obsidian-lib/data-stores/local-data-store';
 import { isMarkdownFile } from '@mnaoumov/obsidian-lib/file-system';
+import {
+  ensureMetadataCacheReady,
+  isMetadataCacheReady
+} from '@mnaoumov/obsidian-lib/metadata-cache';
 import { invokeAsyncSafely } from '@mnaoumov/typescript-lib/async';
 import { getDebugger } from '@mnaoumov/typescript-lib/debug';
 import { noop } from '@mnaoumov/typescript-lib/function';
@@ -55,7 +62,7 @@ const UPDATE_DELAY_IN_MILLISECONDS = 500;
 /**
  * Owns the trigram index of one vault.
  */
-export class TrigramIndexComponent extends LayoutReadyComponent {
+export class TrigramIndexComponent extends MetadataCacheReadyComponent {
   private index: null | TrigramIndex = null;
   private readonly indexOptions: TrigramIndexComponentConstructorParams['indexOptions'];
   private isReady = false;
@@ -74,7 +81,7 @@ export class TrigramIndexComponent extends LayoutReadyComponent {
   private resolveReady: () => void = noop;
 
   /**
-   * Creates the component; the index opens at layout ready.
+   * Creates the component; the index opens once the layout and the metadata cache are ready.
    *
    * @param params - The app and the plugin id.
    */
@@ -159,14 +166,23 @@ export class TrigramIndexComponent extends LayoutReadyComponent {
   }
 
   /**
-   * Opens the index, rechecks it against the vault and starts following its changes.
+   * Starts following the vault's changes, then waits for the metadata cache. A change seen while it waits is covered
+   * by the recheck, which reads the vault as it is then.
+   *
+   * @param workspace - The workspace, whose layout is ready.
    */
-  protected override async onLayoutReady(): Promise<void> {
+  protected override async onLayoutReady(workspace: LayoutReadyWorkspace): Promise<void> {
     this.registerEvent(this.app.vault.on('create', this.handleChange.bind(this)));
     this.registerEvent(this.app.vault.on('modify', this.handleChange.bind(this)));
     this.registerEvent(this.app.vault.on('delete', this.handleDelete.bind(this)));
     this.registerEvent(this.app.vault.on('rename', this.handleRename.bind(this)));
+    await super.onLayoutReady(workspace);
+  }
 
+  /**
+   * Opens the index and rechecks it against the vault.
+   */
+  protected override async onMetadataCacheReady(): Promise<void> {
     const storeParams = { pluginId: this.pluginId, vaultId: this.app.appId };
     const filesStore = await LocalDataStore.open({ ...storeParams, storeId: `trigram-files-${STORE_SCHEMA}` });
     const postingsStore = await LocalDataStore.open({ ...storeParams, storeId: `trigram-postings-${STORE_SCHEMA}` });
@@ -176,6 +192,7 @@ export class TrigramIndexComponent extends LayoutReadyComponent {
       return;
     }
     const index = new TrigramIndex({
+      waitBeforeReadBatch: this.waitForMetadataCache.bind(this),
       ...this.indexOptions,
       filesStore,
       log: (message): void => {
@@ -284,6 +301,17 @@ export class TrigramIndexComponent extends LayoutReadyComponent {
     });
     this.pendingPaths.clear();
     await this.runIndexOperation(async () => index.update(files, this.readFile.bind(this)));
+  }
+
+  /**
+   * Lets a long build or rebuild wait while the metadata cache indexes again, as it does after a large external change.
+   *
+   * @returns A promise that settles once the metadata cache is ready.
+   */
+  private async waitForMetadataCache(): Promise<void> {
+    if (!isMetadataCacheReady(this.app)) {
+      await ensureMetadataCacheReady(this.app);
+    }
   }
 }
 

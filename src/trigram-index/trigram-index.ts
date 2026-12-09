@@ -170,6 +170,13 @@ export interface TrigramIndexConstructorParams {
    */
   readonly sliceMilliseconds?: number;
   /**
+   * Awaited before each batch of reads of a build or a segment rebuild, so a long one can wait while something else
+   * indexes the vault, such as Obsidian's metadata cache.
+   *
+   * @default resolves at once
+   */
+  readonly waitBeforeReadBatch?: () => Promise<void>;
+  /**
    * How many file ids, summed over its posting records, one transaction writes at most. Long lists make a
    * batch of {@link writeBatchSize} records large, so this bounds the bytes a write holds as well.
    *
@@ -408,6 +415,7 @@ export class TrigramIndex {
   private readonly sliceMilliseconds: number;
   private sliceStart = 0;
   private tail: Promise<unknown> = noopAsync();
+  private readonly waitBeforeReadBatch: () => Promise<void>;
   private readonly writeBatchIds: number;
   private readonly writeBatchSize: number;
   /**
@@ -431,6 +439,7 @@ export class TrigramIndex {
     this.readBatchSize = params.readBatchSize ?? this.readConcurrency * DEFAULT_READ_BATCH_PER_WORKER;
     this.segmentSize = params.segmentSize ?? DEFAULT_SEGMENT_SIZE;
     this.sliceMilliseconds = params.sliceMilliseconds ?? DEFAULT_SLICE_MILLISECONDS;
+    this.waitBeforeReadBatch = params.waitBeforeReadBatch ?? noopAsync;
     this.writeBatchIds = params.writeBatchIds ?? DEFAULT_WRITE_BATCH_IDS;
     this.writeBatchSize = params.writeBatchSize ?? DEFAULT_WRITE_BATCH_SIZE;
   }
@@ -1025,6 +1034,7 @@ export class TrigramIndex {
       // or pairs. Every id of a batch is above every id of the batches before it, so each merge only appends.
       const batchSize = this.readBatchSize;
       for (let batchStart = 0; batchStart < chunk.length; batchStart += batchSize) {
+        await this.waitBeforeReadBatch();
         const batch = chunk.slice(batchStart, batchStart + batchSize);
         const batchIndexed = await this.readTexts(batch, firstId + batchStart, read, postings);
         indexed.push(...batchIndexed);
@@ -1255,6 +1265,7 @@ export class TrigramIndex {
     // each merge only appends. Nothing is written until every batch is in: the old trigram list still serves queries.
     const batchSize = this.readBatchSize;
     for (let batchStart = 0; batchStart < live.length; batchStart += batchSize) {
+      await this.waitBeforeReadBatch();
       const batch = live.slice(batchStart, batchStart + batchSize);
       await forEachConcurrently(batch, this.readConcurrency, async (item) => {
         const current = stat(item.path);

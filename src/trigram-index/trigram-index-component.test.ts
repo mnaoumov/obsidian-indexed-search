@@ -28,10 +28,27 @@ describe('TrigramIndexComponent', () => {
   let component: TrigramIndexComponent;
   let vault: Vault;
 
+  let cleanCacheCallbacks: (() => void)[];
+  let isCacheClean: boolean;
+
   beforeEach(() => {
     vi.stubGlobal('indexedDB', new IDBFactory());
     app = App.createConfigured__();
     vault = app.asOriginalType__().vault;
+    // The mock metadata cache keeps no readiness state, so the tests drive it.
+    cleanCacheCallbacks = [];
+    isCacheClean = true;
+    Object.assign(app.asOriginalType__().metadataCache, {
+      initialized: true,
+      isCacheClean: (): boolean => isCacheClean,
+      onCleanCache: (callback: () => void): void => {
+        if (isCacheClean) {
+          callback();
+        } else {
+          cleanCacheCallbacks.push(callback);
+        }
+      }
+    });
     component = new TrigramIndexComponent({
       app: app.asOriginalType__(),
       indexOptions: { minCommonFiles: 1_000_000, segmentSize: 4 },
@@ -82,6 +99,66 @@ describe('TrigramIndexComponent', () => {
     expect(await quillwortCandidates()).toEqual(['a.md']);
     expect(component.isVouched(file('a.md'))).toBe(true);
     expect(component.isVouched(file('c.txt'))).toBe(false);
+  });
+
+  it('starts the recheck only once the metadata cache has finished indexing', async () => {
+    const metadataCache = app.asOriginalType__().metadataCache;
+    metadataCache.initialized = false;
+    app.vault.createSync__('a.md', 'a quillwort patch');
+    const open = vi.spyOn(LocalDataStore, 'open');
+    const sync = vi.spyOn(TrigramIndex.prototype, 'sync');
+    component.load();
+    app.workspace.setLayoutReady__();
+    // A change seen while waiting reaches the recheck, which reads the vault as it is then.
+    app.vault.createSync__('b.md', 'quillwort too');
+    // Long enough for the stores to open, had the component not waited.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+
+    expect(open).not.toHaveBeenCalled();
+    expect(sync).not.toHaveBeenCalled();
+    expect(await quillwortCandidates()).toBeNull();
+
+    metadataCache.initialized = true;
+    metadataCache.trigger('finished');
+    await component.whenIdle();
+
+    expect(sync).toHaveBeenCalledOnce();
+    expect(await quillwortCandidates()).toEqual(['a.md', 'b.md']);
+  });
+
+  it('pauses a build between read batches while the metadata cache indexes again', async () => {
+    app.vault.createSync__('a.md', 'a quillwort patch');
+    app.vault.createSync__('b.md', 'quillwort too');
+    component.unload();
+    component = new TrigramIndexComponent({
+      app: app.asOriginalType__(),
+      indexOptions: { minCommonFiles: 1_000_000, readBatchSize: 1, readConcurrency: 1, segmentSize: 4 },
+      pluginId: 'indexed-search'
+    });
+    const cachedRead = vault.cachedRead.bind(vault);
+    const read = vi.spyOn(vault, 'cachedRead').mockImplementation(async (f) => {
+      // The first read sets the metadata cache indexing again, as a large external change does.
+      isCacheClean = false;
+      return cachedRead(f);
+    });
+    component.load();
+    app.workspace.setLayoutReady__();
+    await vi.waitFor(() => {
+      expect(cleanCacheCallbacks).toHaveLength(1);
+    });
+
+    expect(read).toHaveBeenCalledOnce();
+
+    isCacheClean = true;
+    for (const callback of cleanCacheCallbacks.splice(0)) {
+      callback();
+    }
+    await component.whenIdle();
+
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await quillwortCandidates()).toEqual(['a.md', 'b.md']);
   });
 
   it('selects every file it cannot vouch for, and the indexed notes the postings do not rule out', async () => {
