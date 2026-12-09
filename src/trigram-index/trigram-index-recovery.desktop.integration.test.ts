@@ -36,11 +36,12 @@ import type { TrigramQuery } from './trigram-query.ts';
 import { literalQuery } from './trigram-query.ts';
 
 declare global {
-  interface Window {
+  interface IndexedSearchTestFixtures {
     /**
      * The recovery test's state between its calls into Obsidian.
      */
-    readonly indexedSearchRecoveryTest?: RecoveryState;
+    // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- Mutable state: set before the suite, deleted after it.
+    recoveryTest?: RecoveryState;
   }
 }
 
@@ -173,7 +174,9 @@ describe('trigram index recovery after a kill', () => {
             survivor = component;
           }
         };
-        Object.assign(window, { indexedSearchRecoveryTest: state });
+        window.__indexedSearch ??= {};
+        window.__indexedSearch.testFixtures ??= {};
+        window.__indexedSearch.testFixtures.recoveryTest = state;
       },
       input: {
         folder: FOLDER,
@@ -189,7 +192,7 @@ describe('trigram index recovery after a kill', () => {
     // not compete on a loaded machine.
     await evalInObsidian({
       async callback({ app, lib: { waitUntil } }) {
-        const state = window.indexedSearchRecoveryTest;
+        const state = window.__indexedSearch?.testFixtures?.recoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }
@@ -205,7 +208,7 @@ describe('trigram index recovery after a kill', () => {
   afterAll(async () => {
     await evalInObsidian({
       async callback({ app, folder, pluginId }) {
-        const state = window.indexedSearchRecoveryTest;
+        const state = window.__indexedSearch?.testFixtures?.recoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }
@@ -215,7 +218,7 @@ describe('trigram index recovery after a kill', () => {
         if (recoveryFolder) {
           await app.fileManager.trashFile(recoveryFolder);
         }
-        Reflect.deleteProperty(window, 'indexedSearchRecoveryTest');
+        delete window.__indexedSearch?.testFixtures?.recoveryTest;
         await app.plugins.enablePlugin(pluginId);
       },
       input: { folder: FOLDER, pluginId: PLUGIN_ID },
@@ -226,7 +229,7 @@ describe('trigram index recovery after a kill', () => {
   it('resumes a build cut off mid-way, without starting over', async () => {
     const readsBeforeKill = await evalInObsidian({
       async callback({ killAt }) {
-        const state = window.indexedSearchRecoveryTest;
+        const state = window.__indexedSearch?.testFixtures?.recoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }
@@ -241,7 +244,7 @@ describe('trigram index recovery after a kill', () => {
     });
     const resumed = await evalInObsidian({
       async callback() {
-        const state = window.indexedSearchRecoveryTest;
+        const state = window.__indexedSearch?.testFixtures?.recoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }
@@ -275,7 +278,7 @@ describe('trigram index recovery after a kill', () => {
     // on a loaded machine came before a kill armed after the changes, so the update had already finished unharmed.
     updatedCount = await evalInObsidian({
       async callback({ app, folder, killAt }) {
-        const state = window.indexedSearchRecoveryTest;
+        const state = window.__indexedSearch?.testFixtures?.recoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }
@@ -301,7 +304,7 @@ describe('trigram index recovery after a kill', () => {
     });
     const readsBeforeKill = await evalInObsidian({
       async callback() {
-        const state = window.indexedSearchRecoveryTest;
+        const state = window.__indexedSearch?.testFixtures?.recoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }
@@ -313,7 +316,7 @@ describe('trigram index recovery after a kill', () => {
     });
     const resumed = await evalInObsidian({
       async callback() {
-        const state = window.indexedSearchRecoveryTest;
+        const state = window.__indexedSearch?.testFixtures?.recoveryTest;
         if (!state) {
           throw new Error('The recovery test state is missing');
         }

@@ -39,11 +39,12 @@ import {
 import type { TrigramIndexComponent } from '../trigram-index/trigram-index-component.ts';
 
 declare global {
-  interface Window {
+  interface IndexedSearchTestFixtures {
     /**
      * The parity test's state between its calls into Obsidian.
      */
-    readonly indexedSearchParityTest?: ParityState;
+    // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- Mutable state: set before the suite, deleted after it.
+    parityTest?: ParityState;
   }
 }
 
@@ -306,7 +307,9 @@ describe('core Search parity with the plugin on and off', () => {
           },
           runSearch
         };
-        Object.assign(window, { indexedSearchParityTest: state });
+        window.__indexedSearch ??= {};
+        window.__indexedSearch.testFixtures ??= {};
+        window.__indexedSearch.testFixtures.parityTest = state;
 
         state.begin(async (step) => {
           await step('create notes', createNotes);
@@ -327,7 +330,7 @@ describe('core Search parity with the plugin on and off', () => {
     });
     await evalInObsidian({
       callback({ app, pluginId }) {
-        const state = window.indexedSearchParityTest;
+        const state = window.__indexedSearch?.testFixtures?.parityTest;
         if (!state) {
           throw new Error('The parity test state is missing');
         }
@@ -356,14 +359,14 @@ describe('core Search parity with the plugin on and off', () => {
     try {
       job = await pollInObsidian({
         intervalInMilliseconds: JOB_POLL_INTERVAL_IN_MILLISECONDS,
-        poll: () => window.indexedSearchParityTest?.readJob() ?? { error: 'The parity test state is missing', isDone: true, result: null, steps: [] },
+        poll: () => window.__indexedSearch?.testFixtures?.parityTest?.readJob() ?? { error: 'The parity test state is missing', isDone: true, result: null, steps: [] },
         timeoutInMilliseconds: JOB_TIMEOUT_IN_MILLISECONDS,
         until: (polled) => polled.isDone,
         vaultPath
       });
     } catch (error) {
       const running = await evalInObsidian({
-        callback: () => window.indexedSearchParityTest?.readJob().steps ?? [],
+        callback: () => window.__indexedSearch?.testFixtures?.parityTest?.readJob().steps ?? [],
         vaultPath
       });
       throw new Error(`The parity job did not end; steps done so far: ${formatSteps(running)}`, { cause: error });
@@ -390,8 +393,8 @@ describe('core Search parity with the plugin on and off', () => {
   afterAll(async () => {
     await evalInObsidian({
       async callback({ app, folder, pluginId }) {
-        window.indexedSearchParityTest?.restore();
-        Reflect.deleteProperty(window, 'indexedSearchParityTest');
+        window.__indexedSearch?.testFixtures?.parityTest?.restore();
+        delete window.__indexedSearch?.testFixtures?.parityTest;
         // An empty query stops the search, so its queue no longer reads the notes the next test file writes.
         const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
         view?.setQuery('');
@@ -412,7 +415,7 @@ describe('core Search parity with the plugin on and off', () => {
     const input = { pluginId: PLUGIN_ID, previousQuery: after ?? RESET_QUERY, query };
     await evalInObsidian({
       callback({ app, pluginId, previousQuery, query: searchQuery }) {
-        const state = window.indexedSearchParityTest;
+        const state = window.__indexedSearch?.testFixtures?.parityTest;
         if (!state) {
           throw new Error('The parity test state is missing');
         }
@@ -428,7 +431,7 @@ describe('core Search parity with the plugin on and off', () => {
     const plain = await awaitSearchRun();
     await evalInObsidian({
       callback({ app, pluginId, previousQuery, query: searchQuery }) {
-        const state = window.indexedSearchParityTest;
+        const state = window.__indexedSearch?.testFixtures?.parityTest;
         if (!state) {
           throw new Error('The parity test state is missing');
         }
@@ -462,7 +465,7 @@ describe('core Search parity with the plugin on and off', () => {
   it('finds a note edited to match while the narrowed scan runs', async () => {
     await evalInObsidian({
       callback({ app, folder, lib: { waitUntil } }) {
-        const state = window.indexedSearchParityTest;
+        const state = window.__indexedSearch?.testFixtures?.parityTest;
         if (!state) {
           throw new Error('The parity test state is missing');
         }
