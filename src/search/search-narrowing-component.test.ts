@@ -144,6 +144,10 @@ class FakeSearchView {
     this.typedSearch = this.startSearch.bind(this);
   }
 
+  public getViewType(): string {
+    return 'search';
+  }
+
   public startSearch(): void {
     this.searchQuery = this.nextQuery;
     this.beforeStart?.();
@@ -199,6 +203,8 @@ describe('SearchNarrowingComponent', () => {
       trigramIndexComponent
     });
     view = new FakeSearchView(app.asOriginalType__().vault);
+    // Core registers the Search view type; a leaf counts as the Search view only while it is registered.
+    app.viewRegistry.registerView('search', () => castTo(view));
     app.vault.createSync__('a.md', 'a quillwort patch');
     app.vault.createSync__('b.md', 'the silver lantern');
     app.vault.createSync__('c.md', 'quillwort by the lantern');

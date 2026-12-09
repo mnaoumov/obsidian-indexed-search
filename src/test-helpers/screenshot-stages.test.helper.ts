@@ -69,7 +69,9 @@ export function pollStage({ app, stage }: CommonArguments & StageInput): string 
   if (stage === 'settings') {
     return app.setting.activeTab?.id === PLUGIN_ID && app.setting.activeTab.containerEl.querySelector('.setting-item-name') ? 'settings' : '';
   }
-  const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
+  // The capture projects run on the demo vault, whose harness does not expose `obsidian-lib` on `lib`, so this skips a
+  // deferred leaf by hand: its placeholder view has no `dom`.
+  const view = app.workspace.getLeavesOfType('search').find((leaf) => !leaf.isDeferred)?.view as SearchView | undefined;
   // The pane must be on screen too: a phone's drawer can hold the finished results while it is still closed.
   return view?.dom.resultDomLookup.size === RESULT_COUNTS[stage] && view.containerEl.querySelector('.search-result-file-match')
       && !app.workspace.leftSplit.collapsed && view.containerEl.isShown()
