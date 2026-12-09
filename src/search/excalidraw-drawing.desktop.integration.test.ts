@@ -10,8 +10,6 @@
  * stops.
  */
 
-import type { SearchView } from '@obsidian-typings/obsidian-public-latest';
-
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { evalInObsidian } from 'obsidian-integration-testing';
@@ -91,9 +89,9 @@ describe('ignoring Excalidraw drawing data', () => {
 
   afterAll(async () => {
     await evalInObsidian({
-      async callback({ app, folder, pluginId }) {
+      async callback({ app, folder, lib: { getLoadedViewOfType }, pluginId }) {
         // An empty query stops the search, so its queue no longer reads the notes the next test file writes.
-        const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
+        const view = getLoadedViewOfType(app, 'search');
         view?.setQuery('');
         const plugin = app.plugins.getPlugin(pluginId) as null | SettingsPlugin;
         await plugin?.pluginSettingsComponent.editAndSave((settings) => {
@@ -111,7 +109,7 @@ describe('ignoring Excalidraw drawing data', () => {
 
   it('drops a drawing matched only in its data, keeps its text elements, and changes nothing when off', async () => {
     const result = await evalInObsidian({
-      async callback({ app, folder, pluginId }) {
+      async callback({ app, folder, lib: { ensureLoadedViewOfType }, pluginId }) {
         const plugin = app.plugins.getPlugin(pluginId) as null | SettingsPlugin;
         if (!plugin) {
           throw new Error('Plugin not loaded');
@@ -119,10 +117,8 @@ describe('ignoring Excalidraw drawing data', () => {
 
         async function runSearch(query: string): Promise<string[]> {
           // `openGlobalSearch` does not wait for the leaf it opens, and its late `setQuery('')` can cancel the first
-          // search, which then reads as a search with no result. `ensureSideLeaf` is awaited.
-          const leaf = app.workspace.getLeavesOfType('search')[0] ?? await app.workspace.ensureSideLeaf('search', 'left', { reveal: true });
-          await app.workspace.revealLeaf(leaf);
-          const view = leaf.view as SearchView;
+          // search, which then reads as a search with no result. `ensureLoadedViewOfType` is awaited.
+          const view = await ensureLoadedViewOfType({ app, shouldReveal: true, side: 'left', viewType: 'search' });
           const component = view.queue;
           const originalStart = component.start.bind(component);
           const stopped = new Promise<void>((resolve, reject) => {
@@ -198,7 +194,7 @@ describe('ignoring Excalidraw drawing data', () => {
   it('drops a drawing matched only in its data while the query is typed, before Enter', async () => {
     // Typing runs the debounced `startSearch` core bound when it built the view, not the method on the prototype.
     const result = await evalInObsidian({
-      async callback({ app, folder, lib: { pressKey }, pluginId }) {
+      async callback({ app, folder, lib: { ensureLoadedViewOfType, pressKey }, pluginId }) {
         const plugin = app.plugins.getPlugin(pluginId) as null | SettingsPlugin;
         if (!plugin) {
           throw new Error('Plugin not loaded');
@@ -208,9 +204,7 @@ describe('ignoring Excalidraw drawing data', () => {
         });
 
         async function typeSearch(query: string): Promise<string[]> {
-          const leaf = app.workspace.getLeavesOfType('search')[0] ?? await app.workspace.ensureSideLeaf('search', 'left', { reveal: true });
-          await app.workspace.revealLeaf(leaf);
-          const view = leaf.view as SearchView;
+          const view = await ensureLoadedViewOfType({ app, shouldReveal: true, side: 'left', viewType: 'search' });
           const component = view.queue;
           const originalStart = component.start.bind(component);
           const stopped = new Promise<void>((resolve) => {

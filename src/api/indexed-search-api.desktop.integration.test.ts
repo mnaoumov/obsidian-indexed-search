@@ -10,8 +10,6 @@
  * compared against core itself.
  */
 
-import type { SearchView } from '@obsidian-typings/obsidian-public-latest';
-
 import { evalInObsidian } from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
 import {
@@ -158,22 +156,13 @@ describe('the search API against core Search', () => {
 
   it.each(QUERIES)('answers core\'s own files for $query (case-sensitive: $isCaseSensitive)', async ({ isCaseSensitive = false, query }) => {
     const run = await evalInObsidian({
-      async callback({ app, folder, isCaseSensitive: isSearchCaseSensitive, lib: { findPluginApi }, pluginId, query: searchQuery }): Promise<ConformanceRun> {
+      async callback({ app, folder, isCaseSensitive: isSearchCaseSensitive, lib: { ensureLoadedViewOfType, findPluginApi }, pluginId, query: searchQuery }): Promise<ConformanceRun> {
         const api = findPluginApi<IndexedSearchApi>({ apiVersionRange: '^1.0.0', pluginId });
         if (!api) {
           throw new Error('The search API is not published');
         }
 
-        let leaf = app.workspace.getLeavesOfType('search')[0];
-        if (!leaf) {
-          app.internalPlugins.getEnabledPluginById('global-search')?.openGlobalSearch('');
-          leaf = app.workspace.getLeavesOfType('search')[0];
-        }
-        if (!leaf) {
-          throw new Error('Core Search view is not available');
-        }
-        await app.workspace.revealLeaf(leaf);
-        const view = leaf.view as SearchView;
+        const view = await ensureLoadedViewOfType({ app, shouldReveal: true, side: 'left', viewType: 'search' });
         const component = view.queue;
         const originalStart = component.start.bind(component);
         const stopped = new Promise<void>((resolve) => {
