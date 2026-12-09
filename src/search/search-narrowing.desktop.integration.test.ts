@@ -20,7 +20,6 @@
  * waits on one. Each job times its steps, and a failure or a timeout names them, so a slow step says which it is.
  */
 
-import type { SearchView } from '@obsidian-typings/obsidian-public-latest';
 import type { TFile } from 'obsidian';
 
 import {
@@ -159,7 +158,7 @@ describe('core Search parity with the plugin on and off', () => {
   beforeAll(async () => {
     vaultPath = getTemporaryVault().path;
     await evalInObsidian({
-      callback({ app, folder, noteCount }) {
+      callback({ app, folder, lib: { ensureLoadedViewOfType }, noteCount }) {
         async function createNotes(): Promise<void> {
           await app.vault.createFolder(folder);
           await app.vault.createFolder(`${folder}/sub`);
@@ -228,10 +227,8 @@ describe('core Search parity with the plugin on and off', () => {
 
         async function runSearch(query: string, duringScan?: () => Promise<void>): Promise<SearchRun> {
           // `openGlobalSearch` does not wait for the leaf it opens, and its late `setQuery('')` cancelled the first
-          // search on a loaded machine, which then read as a search with no result. `ensureSideLeaf` is awaited.
-          const leaf = app.workspace.getLeavesOfType('search')[0] ?? await app.workspace.ensureSideLeaf('search', 'left', { reveal: true });
-          await app.workspace.revealLeaf(leaf);
-          const view = leaf.view as SearchView;
+          // search on a loaded machine, which then read as a search with no result. `ensureLoadedViewOfType` is awaited.
+          const view = await ensureLoadedViewOfType({ app, shouldReveal: true, side: 'left', viewType: 'search' });
           const component = view.queue;
           const originalStart = component.start.bind(component);
           const stopped = new Promise<void>((resolve, reject) => {
@@ -392,11 +389,11 @@ describe('core Search parity with the plugin on and off', () => {
 
   afterAll(async () => {
     await evalInObsidian({
-      async callback({ app, folder, pluginId }) {
+      async callback({ app, folder, lib: { getLoadedViewOfType }, pluginId }) {
         window.__indexedSearch?.testFixtures?.parityTest?.restore();
         delete window.__indexedSearch?.testFixtures?.parityTest;
         // An empty query stops the search, so its queue no longer reads the notes the next test file writes.
-        const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
+        const view = getLoadedViewOfType(app, 'search');
         view?.setQuery('');
         if (!app.plugins.enabledPlugins.has(pluginId)) {
           await app.plugins.enablePlugin(pluginId);
@@ -464,7 +461,7 @@ describe('core Search parity with the plugin on and off', () => {
 
   it('finds a note edited to match while the narrowed scan runs', async () => {
     await evalInObsidian({
-      callback({ app, folder, lib: { waitUntil } }) {
+      callback({ app, folder, lib: { getLoadedViewOfType, waitUntil } }) {
         const state = window.__indexedSearch?.testFixtures?.parityTest;
         if (!state) {
           throw new Error('The parity test state is missing');
@@ -481,7 +478,7 @@ describe('core Search parity with the plugin on and off', () => {
               state.runSearch('quillwort', async () => {
                 await app.vault.modify(file, `${original}\nNow with quillwort.`);
               }));
-            const view = app.workspace.getLeavesOfType('search')[0]?.view as SearchView | undefined;
+            const view = getLoadedViewOfType(app, 'search');
             function isShown(): boolean {
               return Array.from(view?.dom.resultDomLookup.keys() ?? [], (resultFile) => resultFile.path).includes(path);
             }
