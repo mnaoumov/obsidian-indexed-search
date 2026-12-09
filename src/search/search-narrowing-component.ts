@@ -28,6 +28,7 @@ import type {
 
 import { LayoutReadyComponent } from '@mnaoumov/obsidian-lib/components/layout-ready-component';
 import { MonkeyAroundComponent } from '@mnaoumov/obsidian-lib/components/monkey-around-component';
+import { getLoadedViewOfType } from '@mnaoumov/obsidian-lib/view-of-type';
 import { invokeAsyncSafely } from '@mnaoumov/typescript-lib/async';
 import { getDebugger } from '@mnaoumov/typescript-lib/debug';
 import { getPrototypeOf } from '@mnaoumov/typescript-lib/object-utils';
@@ -356,9 +357,9 @@ export class SearchNarrowingComponent extends LayoutReadyComponent {
       return;
     }
     // A deferred leaf holds a placeholder view with no queue component (Obsidian defers every leaf not shown at
-    // startup). The patch waits for a loaded one rather than loading it: loading a deferred view fires `layout-change`,
-    // which calls this again.
-    const view = this.app.workspace.getLeavesOfType(ViewType.Search).find((leaf) => !leaf.isDeferred)?.view as SearchView | undefined;
+    // startup), so only a loaded view is taken. The patch waits for one rather than loading it: loading a deferred view
+    // fires `layout-change`, which calls this again.
+    const view = getLoadedViewOfType(this.app, ViewType.Search);
     if (!view) {
       return;
     }

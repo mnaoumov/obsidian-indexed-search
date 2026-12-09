@@ -13,6 +13,8 @@ import type {
 } from '@obsidian-typings/obsidian-public-latest';
 import type { App } from 'obsidian';
 
+import { ensureLoadedViewOfType } from '@mnaoumov/obsidian-lib/view-of-type';
+
 import type { BruteScanTerm } from './brute-scan-engine.ts';
 
 import { foldText } from '../trigram-index/case-folding.ts';
@@ -94,16 +96,7 @@ export async function runCoreSearch(params: RunCoreSearchParams): Promise<CoreSe
 }
 
 async function getSearchView(app: App): Promise<SearchView> {
-  let leaf = app.workspace.getLeavesOfType('search')[0];
-  if (!leaf) {
-    app.internalPlugins.getEnabledPluginById('global-search')?.openGlobalSearch('');
-    leaf = app.workspace.getLeavesOfType('search')[0];
-  }
-  if (!leaf) {
-    throw new Error('Core Search view is not available');
-  }
-  await app.workspace.revealLeaf(leaf);
-  return leaf.view as SearchView;
+  return ensureLoadedViewOfType({ app, shouldReveal: true, side: 'left', viewType: 'search' });
 }
 
 async function searchOnce(view: SearchView, params: RunCoreSearchParams): Promise<CoreSearchResult> {
