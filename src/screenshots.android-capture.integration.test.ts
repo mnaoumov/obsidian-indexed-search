@@ -32,6 +32,7 @@ import {
 } from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
 import {
+  afterAll,
   beforeAll,
   describe,
   expect,
@@ -68,10 +69,10 @@ const IMAGES_DIRECTORY = join(process.cwd(), 'images', 'screenshots');
 
 beforeAll(async () => {
   await evalInObsidian({
-    callback({ app }): void {
+    async callback({ app, lib }): Promise<void> {
       app.changeTheme('obsidian');
       // Each note opens with its own `# H1`, so the inline title would print every name twice.
-      app.vault.setConfig('showInlineTitle', false);
+      await lib.useVaultConfig({ values: { showInlineTitle: false } });
       // On a phone the drawers cover the note.
       app.workspace.leftSplit.collapse();
       app.workspace.rightSplit.collapse();
@@ -94,6 +95,15 @@ beforeAll(async () => {
 
   await sleepInNode(SETTLE_DELAY_IN_MILLISECONDS);
 }, TEST_TIMEOUT_IN_MILLISECONDS);
+afterAll(async () => {
+  await evalInObsidian({
+    async callback({ lib }): Promise<void> {
+      await lib.getVaultConfigOverride()?.restore();
+    },
+    vaultPath: vaultPath()
+  });
+});
+
 describe('mobile store screenshots', () => {
   it('1 - a narrowed search in the Search pane', { timeout: TEST_TIMEOUT_IN_MILLISECONDS }, async () => {
     expect(await stage('search')).toBe('search');

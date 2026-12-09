@@ -30,6 +30,7 @@ import {
 } from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
 import {
+  afterAll,
   beforeAll,
   describe,
   expect,
@@ -110,7 +111,7 @@ beforeAll(async () => {
       });
 
       // Each note opens with its own `# H1`, so the inline title would print every name twice.
-      app.vault.setConfig('showInlineTitle', false);
+      await lib.useVaultConfig({ values: { showInlineTitle: false } });
       app.updateInlineTitleDisplay();
       // No frame is about the right sidebar.
       app.workspace.rightSplit.collapse();
@@ -136,6 +137,15 @@ beforeAll(async () => {
     vaultPath: vaultPath()
   });
 }, TEST_TIMEOUT_IN_MILLISECONDS);
+
+afterAll(async () => {
+  await evalInObsidian({
+    async callback({ lib }): Promise<void> {
+      await lib.getVaultConfigOverride()?.restore();
+    },
+    vaultPath: vaultPath()
+  });
+});
 
 describe('desktop demo film', () => {
   it('search-narrowed - core Search reads only the notes that can match', async () => {
