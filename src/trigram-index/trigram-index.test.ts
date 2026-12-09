@@ -39,6 +39,13 @@ interface Harness {
 type IndexOptions = Omit<TrigramIndexConstructorParams, 'filesStore' | 'log' | 'postingsStore'>;
 
 /**
+ * The event-loop test yields on every check over two 3,000-character CJK texts, the size that reaches the grouping,
+ * compaction and rebuild pauses. Under coverage it took 0.4 to 2.9 s in a full run and up to 6.9 s alone on a loaded
+ * machine (2026-12-09), past vitest's 5 s default, so it gets four times the worst reading.
+ */
+const EVENT_LOOP_TEST_TIMEOUT_IN_MILLISECONDS = 30_000;
+
+/**
  * An in-memory vault: paths with text and stats, and a counter of reads.
  */
 class FakeVault {
@@ -177,7 +184,7 @@ describe('TrigramIndex', () => {
     await index.maintain(vault.read, vault.stat);
     expect(await candidatePaths(index, vault, 'quillwort')).toEqual(['b.md']);
     expect(await candidatePaths(index, vault, '丁')).toEqual(vault.matching('丁'));
-  });
+  }, EVENT_LOOP_TEST_TIMEOUT_IN_MILLISECONDS);
 
   it('answers from disk after a restart, reading no file', async () => {
     const factory = new IDBFactory();
