@@ -11,7 +11,10 @@ import type {
 } from 'obsidian';
 
 import { startAsyncErrorIgnoreContext } from '@mnaoumov/typescript-lib/error';
-import { noopAsync } from '@mnaoumov/typescript-lib/function';
+import {
+  noop,
+  noopAsync
+} from '@mnaoumov/typescript-lib/function';
 import { castTo } from '@mnaoumov/typescript-lib/object-utils';
 import { strictProxy } from '@mnaoumov/typescript-test-toolkit/strict-proxy';
 import { getAllTags } from 'obsidian';
@@ -177,6 +180,9 @@ describe('SearchNarrowingComponent', () => {
   let contentCandidates: (query: TrigramQuery) => Promise<null | Set<string>>;
   let expression: CandidateExpression;
   let isEnabled: boolean;
+  let isIndexReady: boolean;
+  let indexReady: Promise<void>;
+  let resolveIndexReady: () => void;
   let shouldIgnoreExcalidrawDrawings: boolean;
   let notVouched: Set<string>;
   let view: FakeSearchView;
@@ -184,6 +190,11 @@ describe('SearchNarrowingComponent', () => {
   beforeEach(() => {
     app = App.createConfigured__();
     isEnabled = true;
+    isIndexReady = true;
+    indexReady = noopAsync();
+    resolveIndexReady = (): void => {
+      isIndexReady = true;
+    };
     shouldIgnoreExcalidrawDrawings = false;
     notVouched = new Set();
     expression = { kind: 'term', query: literalQuery('quillwort'), scope: 'content' };
@@ -194,7 +205,9 @@ describe('SearchNarrowingComponent', () => {
     };
     const trigramIndexComponent = strictProxy<TrigramIndexComponent>({
       getContentCandidates: async (query: TrigramQuery) => contentCandidates(query),
-      isVouched: (note: TFile) => note.extension === 'md' && !notVouched.has(note.path)
+      isReady: () => isIndexReady,
+      isVouched: (note: TFile) => note.extension === 'md' && !notVouched.has(note.path),
+      whenReady: async () => indexReady
     });
     component = new SearchNarrowingComponent({
       app: app.asOriginalType__(),
@@ -614,7 +627,9 @@ describe('SearchNarrowingComponent', () => {
       getLeavesOfType.mockReturnValue(castTo([{ view }]));
       app.workspace.trigger('layout-change');
       app.workspace.trigger('layout-change');
-      expect(getLeavesOfType).toHaveBeenCalledTimes(2);
+      // Once at layout ready; then to patch, to find the unpatched search still scanning, and to find the view of the
+      // queue component its restart starts.
+      expect(getLeavesOfType).toHaveBeenCalledTimes(4);
 
       expect(search().items.queue).toEqual([]);
     });
@@ -633,6 +648,108 @@ describe('SearchNarrowingComponent', () => {
       app.workspace.trigger('layout-change');
 
       expect(search().items.queue).toEqual([]);
+    });
+
+    it('restarts a restored search still scanning every file once the patch goes on', async () => {
+      // A Search tab restored with a query searches as soon as it loads, before the layout change that patches it.
+      const unpatched = search();
+      expect(paths(unpatched.items.queue)).toEqual(['a.md', 'b.md', 'c.md', 'd.txt']);
+
+      await loadPatched();
+
+      const restarted = castTo<FakeItemQueue>(view.queue.queue);
+      expect(restarted).not.toBe(unpatched);
+      await waitForRelease(restarted);
+      expect(restarted.added.map((files) => paths(files))).toEqual([['a.md', 'c.md']]);
+    });
+
+    it('leaves alone a search that finished, was cancelled, has no query or no queue, and a deferred leaf', async () => {
+      const vault = app.asOriginalType__().vault;
+      const finished = new FakeSearchView(vault);
+      finished.nextQuery = createQuery('quillwort');
+      finished.startSearch();
+      const finishedQueue = castTo<FakeItemQueue>(finished.queue.queue);
+      finishedQueue.items.offset = finishedQueue.items.queue.length;
+      const cancelled = new FakeSearchView(vault);
+      cancelled.nextQuery = createQuery('quillwort');
+      cancelled.startSearch();
+      const cancelledQueue = castTo<FakeItemQueue>(cancelled.queue.queue);
+      cancelledQueue.runnable.cancelled = true;
+      const noQuery = new FakeSearchView(vault);
+      const noQueryQueue = noQuery.queue.start();
+      const idle = new FakeSearchView(vault);
+      const views = [finished, cancelled, noQuery, idle];
+      const startSearches = views.map((v) => vi.spyOn(v, 'startSearch'));
+      const leaves = [{ isDeferred: true, view: {} }, ...views.map((v) => ({ view: v }))];
+      const getLeavesOfType = vi.spyOn(app.workspace, 'getLeavesOfType').mockReturnValue(castTo(leaves));
+
+      component.load();
+      app.workspace.setLayoutReady__();
+      await vi.waitFor(() => {
+        // To patch, to restart once the patch is on, and to restart once the index is ready.
+        expect(getLeavesOfType).toHaveBeenCalledTimes(3);
+      });
+
+      expect(finished.queue.queue).toBe(finishedQueue);
+      expect(cancelled.queue.queue).toBe(cancelledQueue);
+      expect(noQuery.queue.queue).toBe(noQueryQueue);
+      expect(idle.queue.queue).toBeNull();
+      for (const startSearch of startSearches) {
+        expect(startSearch).not.toHaveBeenCalled();
+      }
+    });
+
+    it('restarts a search started before the index was ready once it is, unless the index could not narrow it', async () => {
+      isIndexReady = false;
+      indexReady = new Promise((resolve) => {
+        resolveIndexReady = (): void => {
+          isIndexReady = true;
+          resolve();
+        };
+      });
+      await loadPatched();
+      const early = search();
+      await waitForRelease(early);
+
+      resolveIndexReady();
+
+      await vi.waitFor(() => {
+        expect(view.queue.queue).not.toBe(early);
+      });
+      const restarted = castTo<FakeItemQueue>(view.queue.queue);
+      await waitForRelease(restarted);
+      expect(restarted.added.map((files) => paths(files))).toEqual([['a.md', 'c.md']]);
+    });
+
+    it('does not restart a search the index cannot narrow, or any search with narrowing off', async () => {
+      isIndexReady = false;
+      let resolveReady = noop;
+      indexReady = new Promise((resolve) => {
+        resolveReady = resolve;
+      });
+      await loadPatched();
+      expression = { kind: 'all' };
+      const fullScan = search();
+      const startSearch = vi.spyOn(view, 'startSearch');
+      isIndexReady = true;
+      resolveReady();
+      await indexReady;
+      await noopAsync();
+
+      expect(view.queue.queue).toBe(fullScan);
+
+      expression = { kind: 'term', query: literalQuery('quillwort'), scope: 'content' };
+      isEnabled = false;
+      component.unload();
+      component = new SearchNarrowingComponent({
+        app: app.asOriginalType__(),
+        isEnabled: (): boolean => isEnabled,
+        shouldIgnoreExcalidrawDrawings: (): boolean => false,
+        trigramIndexComponent: castTo<TrigramIndexComponent>({ isReady: () => true, whenReady: noopAsync })
+      });
+      search();
+      await loadPatched();
+      expect(startSearch).toHaveBeenCalledTimes(1);
     });
 
     it('removes the patch on unload', async () => {

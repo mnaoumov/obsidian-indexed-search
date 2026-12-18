@@ -145,6 +145,11 @@ export class SearchNarrowingComponent extends LayoutReadyComponent {
   private readonly isEnabled: () => boolean;
   private isPatched = false;
   private readonly log = getDebugger('indexed-search:SearchNarrowing');
+  /**
+   * The result queues of the searches that went through the patch with nothing left to gain from a restart: the index
+   * was ready, or the query is one it cannot narrow.
+   */
+  private readonly settledQueues = new WeakSet<ItemQueue<TFile>>();
   private readonly shouldIgnoreExcalidrawDrawings: () => boolean;
   private readonly trigramIndexComponent: TrigramIndexComponent;
 
@@ -272,6 +277,10 @@ export class SearchNarrowingComponent extends LayoutReadyComponent {
   protected override onLayoutReady(): void {
     this.registerEvent(this.app.workspace.on('layout-change', this.patchSearchView.bind(this)));
     this.patchSearchView();
+    invokeAsyncSafely(async () => {
+      await this.trigramIndexComponent.whenReady();
+      this.restartFullScans('the index was ready');
+    });
   }
 
   private async findExcluded(prepared: PreparedSearch, universe: readonly TFile[]): Promise<null | Set<TFile>> {
@@ -385,11 +394,17 @@ export class SearchNarrowingComponent extends LayoutReadyComponent {
         }
         const prepared = this.prepare(searchQuery);
         if (!prepared) {
-          return fallback();
+          const fullScanQueue = fallback();
+          this.settledQueues.add(fullScanQueue);
+          return fullScanQueue;
         }
+        const isIndexReady = this.trigramIndexComponent.isReady();
         // The queue component lists the files synchronously inside `start`, and core starts consuming them right
         // after it returns, so the batch is held back here.
         const [queue, batch] = this.startHeld(prepared, fallback);
+        if (isIndexReady) {
+          this.settledQueues.add(queue);
+        }
         if (batch) {
           // The release awaits the index first, so it gives the batch back after core's `startSearch` returns.
           invokeAsyncSafely(async () => this.release(searchView, batch));
@@ -397,6 +412,41 @@ export class SearchNarrowingComponent extends LayoutReadyComponent {
         return queue;
       }
     });
+    this.restartFullScans('the patch went on');
+  }
+
+  /**
+   * Restarts every Search view's scan that is still reading files the index could have ruled out.
+   *
+   * A Search view restored with a query searches as soon as it loads, and that comes before the patch can go on: the
+   * patch waits for a loaded view, and only the `layout-change` a loading view requests reaches it. A sidebar Search
+   * tab not shown at startup loads only when it is first shown, so its restored query scanned every file, for minutes on a
+   * large vault (issue #3). A search started before the index caught up with the vault scans every note too. Restarting
+   * one costs little: core's `startSearch` empties the results and, given the same query, re-reads only the files its
+   * previous scan did not rule out. A scan already finished is left alone.
+   *
+   * @param reason - What made a restart worth it, for the log.
+   */
+  private restartFullScans(reason: string): void {
+    if (this.isUnloaded() || !this.isPatched || !this.isEnabled() || !this.trigramIndexComponent.isReady()) {
+      return;
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType(ViewType.Search)) {
+      if (leaf.isDeferred) {
+        continue;
+      }
+      const view = leaf.view as SearchView;
+      const queue = view.queue.queue;
+      // A scan whose queue is empty has read every file, so a restart would only read them again.
+      if (
+        !queue || !view.searchQuery || this.settledQueues.has(queue) || queue.runnable.isCancelled()
+        || queue.items.queue.length <= queue.items.offset
+      ) {
+        continue;
+      }
+      this.log(`Query "${view.searchQuery.query}" was scanning every file when ${reason}; restarting it`);
+      view.startSearch();
+    }
   }
 }
 
