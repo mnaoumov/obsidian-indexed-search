@@ -45,7 +45,8 @@ describe('canTextSatisfy', () => {
 describe('createTextChecker', () => {
   it('does not take a trigram that only shares a mask slot with a wanted one', () => {
     // U+0080 and @ (U+0040) both shift out of the 16-bit slot, so `\u0080ab` lands in the slot of `@ab`.
-    expect(createTextChecker(literalQuery('@ab'))('\u{80}ab')).toBe(false);
+    const firstNonAsciiCodeUnit = '\u{80}';
+    expect(createTextChecker(literalQuery('@ab'))(`${firstNonAsciiCodeUnit}ab`)).toBe(false);
     expect(createTextChecker(literalQuery('@ab'))('x@ab')).toBe(true);
   });
 });
@@ -122,7 +123,8 @@ describe('literalQuery', () => {
   it('narrows nothing for a short term with no CJK unit, or a lone surrogate pair', () => {
     expect(formatQuery(literalQuery('a'))).toBe('*');
     expect(formatQuery(literalQuery(''))).toBe('*');
-    expect(formatQuery(literalQuery('\u{20000}'))).toBe('*');
+    const supplementaryIdeograph = '\u{20000}';
+    expect(formatQuery(literalQuery(supplementaryIdeograph))).toBe('*');
   });
 
   it('finds the short grams of a CJK term in a text', () => {
