@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 1.3.1
+
+This release has 1 fix and 1 documentation change. 4 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+
+### Fixed
+
+- Doesn't kick in on fresh start on already entered searches ([#3](https://github.com/mnaoumov/obsidian-indexed-search/issues/3))
+
+### Documentation
+
+- say properties, not frontmatter, in the settings guide
+
 ## 1.3.0
 
 This release has 1 new feature, 4 improvements and 2 documentation changes. 10 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
