@@ -82,6 +82,7 @@ describe('TrigramIndexComponent', () => {
     component.load();
 
     expect(await quillwortCandidates()).toBeNull();
+    expect(component.isReady()).toBe(false);
     expect(component.getIndexedFileCount()).toBe(0);
     expect(component.isVouched(file('a.md'))).toBe(false);
     const candidates = await component.selectCandidates([file('a.md')], literalQuery('lantern'));
@@ -94,7 +95,9 @@ describe('TrigramIndexComponent', () => {
     app.vault.createSync__('c.txt', 'quillwort in a text file');
 
     await startReady();
+    await component.whenReady();
 
+    expect(component.isReady()).toBe(true);
     expect(component.getIndexedFileCount()).toBe(2);
     expect(await quillwortCandidates()).toEqual(['a.md']);
     expect(component.isVouched(file('a.md'))).toBe(true);

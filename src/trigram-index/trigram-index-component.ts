@@ -65,7 +65,7 @@ const UPDATE_DELAY_IN_MILLISECONDS = 500;
 export class TrigramIndexComponent extends MetadataCacheReadyComponent {
   private index: null | TrigramIndex = null;
   private readonly indexOptions: TrigramIndexComponentConstructorParams['indexOptions'];
-  private isReady = false;
+  private isCaughtUp = false;
   private readonly log = getDebugger('indexed-search:TrigramIndex');
   private readonly pendingPaths = new Set<string>();
   private readonly pluginId: string;
@@ -103,7 +103,7 @@ export class TrigramIndexComponent extends MetadataCacheReadyComponent {
    */
   public async getContentCandidates(query: TrigramQuery): Promise<null | Set<string>> {
     const index = this.index;
-    return index && this.isReady ? index.candidates(query) : null;
+    return index && this.isCaughtUp ? index.candidates(query) : null;
   }
 
   /**
@@ -116,13 +116,22 @@ export class TrigramIndexComponent extends MetadataCacheReadyComponent {
   }
 
   /**
+   * Tells whether the index is open and caught up with the vault, so that it vouches for the notes it holds.
+   *
+   * @returns Whether the index is ready.
+   */
+  public isReady(): boolean {
+    return this.isCaughtUp;
+  }
+
+  /**
    * Tells whether the index vouches for a file: a ready index holding a record of the note with its current stats.
    *
    * @param file - The file.
    * @returns Whether the postings may rule the file out.
    */
   public isVouched(file: TFile): boolean {
-    return this.isReady && !!this.index && isMarkdownFile(file) && this.index.isIndexed(toIndexedFileStat(file));
+    return this.isCaughtUp && !!this.index && isMarkdownFile(file) && this.index.isIndexed(toIndexedFileStat(file));
   }
 
   /**
@@ -146,7 +155,7 @@ export class TrigramIndexComponent extends MetadataCacheReadyComponent {
    */
   public async selectCandidates(files: readonly TFile[], query: TrigramQuery): Promise<TFile[]> {
     const index = this.index;
-    if (!index || !this.isReady) {
+    if (!index || !this.isCaughtUp) {
       return [...files];
     }
     const paths = await index.candidates(query);
@@ -163,6 +172,15 @@ export class TrigramIndexComponent extends MetadataCacheReadyComponent {
     this.requestUpdate.cancel();
     await this.updatePending();
     await this.index?.idle();
+  }
+
+  /**
+   * Waits until the index is open and caught up with the vault, or the component unloads first.
+   *
+   * @returns A promise that settles once the index is ready or unloaded.
+   */
+  public async whenReady(): Promise<void> {
+    await this.readyPromise;
   }
 
   /**
@@ -206,7 +224,7 @@ export class TrigramIndexComponent extends MetadataCacheReadyComponent {
       // The sync reads the vault as it is now, so it covers every change seen before it.
       this.pendingPaths.clear();
       await index.sync(this.getMarkdownFiles(), this.readFile.bind(this));
-      this.isReady = true;
+      this.isCaughtUp = true;
       this.resolveReady();
       this.requestUpdate();
       await index.maintain(this.readFile.bind(this), this.statFile.bind(this));
@@ -292,7 +310,7 @@ export class TrigramIndexComponent extends MetadataCacheReadyComponent {
 
   private async updatePending(): Promise<void> {
     const index = this.index;
-    if (!index || !this.isReady || this.pendingPaths.size === 0) {
+    if (!index || !this.isCaughtUp || this.pendingPaths.size === 0) {
       return;
     }
     const files = [...this.pendingPaths].flatMap((path) => {
