@@ -278,7 +278,8 @@ describe('the trigram index on the 37,000-note corpus', () => {
         let rebuiltKey = '';
         let rebuiltTrigramCount = 0;
         try {
-          const range = IDBKeyRange.bound('t:', 't:\u{FFFF}');
+          const lastCodeUnit = '\u{FFFF}';
+          const range = IDBKeyRange.bound('t:', `t:${lastCodeUnit}`);
           const readStore = database.transaction('records', 'readonly').objectStore('records');
           const keys = await settle(readStore.getAllKeys(range)) as string[];
           const values = await settle(readStore.getAll(range)) as (StoredTrigramCounts | undefined)[];

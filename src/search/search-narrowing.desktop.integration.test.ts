@@ -408,8 +408,8 @@ describe('core Search parity with the plugin on and off', () => {
     });
   });
 
-  it.each(QUERIES)('returns core\'s own results for $query', async ({ after, isNarrowable, query }) => {
-    const input = { pluginId: PLUGIN_ID, previousQuery: after ?? RESET_QUERY, query };
+  it.each(QUERIES)('returns core\'s own results for $query', async ({ after = RESET_QUERY, isNarrowable, query }) => {
+    const input = { pluginId: PLUGIN_ID, previousQuery: after, query };
     await evalInObsidian({
       callback({ app, pluginId, previousQuery, query: searchQuery }) {
         const state = window.__indexedSearch?.testFixtures?.parityTest;

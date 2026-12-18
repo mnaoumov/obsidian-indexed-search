@@ -34,7 +34,8 @@ describe('short grams', () => {
     for (const character of ['会', 'ひ', 'カ', '한', 'ㄅ', '々', 'ｶ', '㐀', '豈']) {
       expect(isShortGramCodeUnit(character.charCodeAt(0)), character).toBe(true);
     }
-    for (const character of ['a', 'Ж', '。', '、', '\u{D840}', '1', ' ']) {
+    const highSurrogate = '\u{D840}';
+    for (const character of ['a', 'Ж', '。', '、', highSurrogate, '1', ' ']) {
       expect(isShortGramCodeUnit(character.charCodeAt(0)), character).toBe(false);
     }
     expect(getShortGramTable()).toHaveLength(0x1_00_00);
