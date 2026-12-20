@@ -57,7 +57,7 @@ describe('a deferred Search leaf at startup', () => {
 
   it('loads with no error, patches the Search view once the leaf loads, and restarts its restored search narrowed', async () => {
     const result = await evalInObsidian({
-      async callback({ app, folder, pluginId }) {
+      async callback({ app, folder, lib: { waitForEvent }, pluginId }) {
         await app.plugins.disablePlugin(pluginId);
         // Notes for the restored search to scan: it reads them one at a time, so all but the first are still queued.
         if (!app.vault.getFolderByPath(folder)) {
@@ -118,13 +118,6 @@ describe('a deferred Search leaf at startup', () => {
           Reflect.deleteProperty(leaf.view, 'rerender');
         }
 
-        // Loading the view requests a `layout-change`, which Obsidian fires a moment later; the plugin patches on it.
-        const layoutChanged = new Promise<void>((resolve) => {
-          const eventRef = app.workspace.on('layout-change', () => {
-            app.workspace.offref(eventRef);
-            resolve();
-          });
-        });
         // Core's scan reads one file at a time; holding the reads keeps the restored search scanning while the patch goes
         // on, as it does for minutes on a large vault.
         const vault = app.vault;
@@ -143,9 +136,11 @@ describe('a deferred Search leaf at startup', () => {
         let restoredQueue: unknown;
         let activeQueue: unknown;
         try {
+          // Loading the view requests a `layout-change`, which Obsidian fires a moment later; the plugin patches on it.
+          const layoutChanged = waitForEvent({ abortSignal: AbortSignal.timeout(5000), events: app.workspace, name: 'layout-change' });
           await leaf.loadIfDeferred();
           restoredQueue = (leaf.view as SearchView).queue.queue;
-          await Promise.race([layoutChanged, sleep(5000)]);
+          await layoutChanged;
           activeQueue = (leaf.view as SearchView).queue.queue;
         } finally {
           areReadsHeld = false;
