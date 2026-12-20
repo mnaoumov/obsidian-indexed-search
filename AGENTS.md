@@ -40,6 +40,7 @@ The repo was generated on 2026-10-26 with `create-obsidian-plugin` (preset `all-
 
 - **Cut a release on CI: `gh workflow run release.yml -f bump=<major|minor|patch>`.** The release script here is `npm run release` (not `npm run version`). Run locally, it tags, publishes and then pushes the tag, and the tag push starts `release.yml` in tag mode. That run then fails red with `The release '<x.y.z>' is already published` (1.3.1, 2026-12-18), though the release and its four assets are fine. The dispatch publishes once, from CI, and was green for 1.3.0.
 - **`@mnaoumov/obsidian-lib` is held at `~13.2.0`** (`pinned-versions.json`), because `@mnaoumov/obsidian-dev-toolkit` 16.2.0 peer-requires lib up to `^13.0.0` and `npm` refuses the tree with lib 14. When the toolkit accepts `^14.0.0`, put the range back to a caret and delete the entry.
+- **Until then, a plain `npm install` refuses any change to the tree with `ERESOLVE`.** `obsidian-lib` 13.2.0 optionally peer-requires `obsidian-integration-testing` `^18.1.0`, and the tree holds 19. The lock is valid and `npm ci` accepts it. To float a single package whose dependencies did not change (`@mnaoumov/typescript-lib` 4.2.0 to 4.2.1, 2026-12-20), edit its `version`, `resolved` and `integrity` in `package-lock.json` and the root spec by hand, then run `npm ci`.
 
 ## The documentation site
 
