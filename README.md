@@ -2,7 +2,7 @@
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/mnaoumov) [![GitHub release](https://img.shields.io/github/v/release/mnaoumov/obsidian-indexed-search)](https://github.com/mnaoumov/obsidian-indexed-search/releases) [![Obsidian downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fobsidianmd%2Fobsidian-releases%2Fmaster%2Fcommunity-plugin-stats.json&query=%24%5B%27indexed-search%27%5D.downloads&label=Obsidian%20downloads)](https://community.obsidian.md/plugins/indexed-search) [![Minimum Obsidian version](https://img.shields.io/github/manifest-json/minAppVersion/mnaoumov/obsidian-indexed-search?label=Obsidian)](https://github.com/mnaoumov/obsidian-indexed-search/blob/main/manifest.json) [![CI](https://img.shields.io/github/actions/workflow/status/mnaoumov/obsidian-indexed-search/ci.yml?branch=main&label=CI)](https://github.com/mnaoumov/obsidian-indexed-search/actions/workflows/ci.yml) [![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/mnaoumov/obsidian-indexed-search)
 
-Makes Obsidian's core Search fast on large vaults, with exactly the results core gives.
+Makes core Search fast on large vaults, with exactly the results core gives.
 
 <!-- markdownlint-disable MD033 -->
 
