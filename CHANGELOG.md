@@ -55,7 +55,7 @@ This release has 1 new feature, 1 fix, 2 improvements and 7 documentation change
 - **demo-vault:** open the Garden sketch drawing note with its H1
 - **readme:** add the missing comma to the Debugging section
 - write command names as one code span
-- **demo-vault:** try the drawing data setting on an `Excalidraw` note (#2)
+- **demo-vault:** try the drawing data setting on an `Excalidraw` note ([#2](https://github.com/mnaoumov/obsidian-indexed-search/issues/2))
 - **readme:** refresh the See also section
 - say the Open demo vault command is desktop-only
 
@@ -65,7 +65,7 @@ This release has 1 fix, 1 improvement and 1 documentation change. 3 maintenance 
 
 ### Fixed
 
-- Query is only filtered on ENTER (#2)
+- Query is only filtered on ENTER ([#2](https://github.com/mnaoumov/obsidian-indexed-search/issues/2))
 
 ### Improved
 
@@ -81,7 +81,7 @@ This release has 1 new feature, 1 fix and 3 documentation changes. 3 maintenance
 
 ### New
 
-- Filter out data from excalidraw compressed section (#1)
+- Filter out data from excalidraw compressed section ([#1](https://github.com/mnaoumov/obsidian-indexed-search/issues/1))
 
 ### Fixed
 
