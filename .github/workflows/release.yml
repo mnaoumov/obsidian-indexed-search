@@ -1,14 +1,13 @@
 name: Release
 
-# Cuts a release on CI: start it from the Actions tab or with `gh workflow run release.yml -f bump=patch`. The reusable
-# workflow runs the gate on the head of the default branch, prepares the release commit and tag, pushes the tag, builds,
-# archives `demo-vault/`, attests and publishes the release, and only then fast-forwards the default branch. A tag
-# pushed by a local `npm run release` still publishes through the same workflow: with no `bump` it takes the tag path.
+# Cuts a release on CI, with the tests first: start it from the Actions tab or with
+# `gh workflow run release.yml -f bump=patch`. The reusable workflow runs the gate on the head of the default branch,
+# prepares the release commit and tag, pushes the tag, builds, attests and publishes the release, and only then
+# fast-forwards the default branch. A local `npm run release` publishes by itself, and
+# `attest-release-assets.yml` attests its assets. There is no tag-push trigger: on a push the `inputs` context is
+# empty, so the boolean `dry-run` input gets '' and the run fails at startup.
 
 on:
-  push:
-    tags:
-      - '*'
   workflow_dispatch:
     inputs:
       bump:
@@ -33,7 +32,6 @@ jobs:
   release:
     uses: mnaoumov/obsidian-dev-toolkit/.github/workflows/obsidian-plugin-release.yml@15.1.0
     with:
-      # A tag push has no inputs: an empty bump takes the tag path, and dry-run stays off.
-      bump: ${{ inputs.bump || '' }}
-      dry-run: ${{ inputs.dry-run == true }}
+      bump: ${{ inputs.bump }}
+      dry-run: ${{ inputs.dry-run }}
       package-manager: npm
