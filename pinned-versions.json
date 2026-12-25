@@ -56,13 +56,6 @@
       "check": "node -e \"const fs=require('node:fs');process.stdout.write(JSON.parse(fs.readFileSync('node_modules/@mnaoumov/obsidian-dev-toolkit/package.json','utf8')).peerDependencies['@mnaoumov/obsidian-lib'])\"",
       "expect": "^6.0.0 || ^7.0.0 || ^8.0.0 || ^9.0.0 || ^10.0.0 || ^11.0.0 || ^12.0.0 || ^13.0.0",
       "manualCheck": "When obsidian-dev-toolkit peer-accepts ^14.0.0, put the range back to a caret, let the sweep float it, and delete this entry."
-    },
-    "dprint": {
-      "section": "devDependencies",
-      "why": "Holds dprint below 0.67.1, the release GHSA-fxr8-mv7q-6p94 (critical, 2026-12-21) reports malware in: its @dprint/darwin-x64 0.67.1 binary, which npm has since removed, so 0.67.1 no longer installs on macOS x64 and npm audit fails every tree that resolves it, with no patched version. dprint pins every platform binary at its own version, so the whole dprint package stays on 0.66.3, the release before. Exact so that the dependency update leaves it alone and this entry is what re-examines it; this plugin declares it itself because its format scripts run the dprint CLI.",
-      "check": "npm view dprint version",
-      "expect": "0.67.1",
-      "manualCheck": "A newer dprint means: check that GHSA-fxr8-mv7q-6p94 and any later advisory leave it out (`npm view @dprint/darwin-x64@<version>` resolves and `npm audit` passes on it), then move this dependency to a caret on it, drop this entry, and re-run `npm run format:check`."
     }
   }
 }
