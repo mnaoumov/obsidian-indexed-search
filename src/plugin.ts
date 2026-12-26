@@ -72,7 +72,8 @@ export class Plugin extends PluginBase {
     this.trigramIndexComponentValue = this.addChild(
       new TrigramIndexComponent({
         app: this.app,
-        pluginId: this.manifest.id
+        pluginId: this.manifest.id,
+        pluginNoticeComponent: this.pluginNoticeComponent
       })
     );
 

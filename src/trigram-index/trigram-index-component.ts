@@ -11,6 +11,7 @@
  * whose stats match its record, so a query never waits for an update to land.
  */
 
+import type { PluginNoticeComponent } from '@mnaoumov/obsidian-lib/components/plugin-notice-component';
 import type { LayoutReadyWorkspace } from '@obsidian-typings/obsidian-public-latest';
 import type { App } from 'obsidian';
 
@@ -54,6 +55,10 @@ export interface TrigramIndexComponentConstructorParams {
    * The plugin's manifest id, which isolates its stores.
    */
   readonly pluginId: string;
+  /**
+   * Shows the notice that the index waits for Obsidian's own indexing to finish.
+   */
+  readonly pluginNoticeComponent: PluginNoticeComponent;
 }
 
 const STORE_SCHEMA = 'v1';
@@ -86,7 +91,7 @@ export class TrigramIndexComponent extends MetadataCacheReadyComponent {
    * @param params - The app and the plugin id.
    */
   public constructor(params: TrigramIndexComponentConstructorParams) {
-    super(params.app);
+    super(params.app, { pluginNoticeComponent: params.pluginNoticeComponent });
     this.indexOptions = params.indexOptions;
     this.pluginId = params.pluginId;
     this.readyPromise = new Promise((resolve) => {
