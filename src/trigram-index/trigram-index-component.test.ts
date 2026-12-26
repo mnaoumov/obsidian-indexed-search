@@ -1,10 +1,16 @@
 import type {
+  PluginNoticeComponent,
+  PluginNoticeComponentDelayedNotice
+} from '@mnaoumov/obsidian-lib/components/plugin-notice-component';
+import type {
   TFile,
   Vault
 } from 'obsidian';
+import type { Mock } from 'vitest';
 
 import { LocalDataStore } from '@mnaoumov/obsidian-lib/data-stores/local-data-store';
 import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
+import { strictProxy } from '@mnaoumov/typescript-test-toolkit/strict-proxy';
 import { IDBFactory } from 'fake-indexeddb';
 import { App } from 'obsidian-test-mocks/obsidian';
 import {
@@ -29,7 +35,9 @@ describe('TrigramIndexComponent', () => {
   let vault: Vault;
 
   let cleanCacheCallbacks: (() => void)[];
+  let disposeIndexingNotice: Mock<() => void>;
   let isCacheClean: boolean;
+  let pluginNoticeComponent: PluginNoticeComponent;
 
   beforeEach(() => {
     vi.stubGlobal('indexedDB', new IDBFactory());
@@ -49,10 +57,15 @@ describe('TrigramIndexComponent', () => {
         }
       }
     });
+    disposeIndexingNotice = vi.fn<() => void>();
+    pluginNoticeComponent = strictProxy<PluginNoticeComponent>({
+      showNoticeAfterDelay: vi.fn(() => strictProxy<PluginNoticeComponentDelayedNotice>({ dispose: disposeIndexingNotice }))
+    });
     component = new TrigramIndexComponent({
       app: app.asOriginalType__(),
       indexOptions: { minCommonFiles: 1_000_000, segmentSize: 4 },
-      pluginId: 'indexed-search'
+      pluginId: 'indexed-search',
+      pluginNoticeComponent
     });
   });
 
@@ -121,12 +134,15 @@ describe('TrigramIndexComponent', () => {
 
     expect(open).not.toHaveBeenCalled();
     expect(sync).not.toHaveBeenCalled();
+    expect(pluginNoticeComponent.showNoticeAfterDelay).toHaveBeenCalledOnce();
+    expect(disposeIndexingNotice).not.toHaveBeenCalled();
     expect(await quillwortCandidates()).toBeNull();
 
     metadataCache.initialized = true;
     metadataCache.trigger('finished');
     await component.whenIdle();
 
+    expect(disposeIndexingNotice).toHaveBeenCalledOnce();
     expect(sync).toHaveBeenCalledOnce();
     expect(await quillwortCandidates()).toEqual(['a.md', 'b.md']);
   });
@@ -138,7 +154,8 @@ describe('TrigramIndexComponent', () => {
     component = new TrigramIndexComponent({
       app: app.asOriginalType__(),
       indexOptions: { minCommonFiles: 1_000_000, readBatchSize: 1, readConcurrency: 1, segmentSize: 4 },
-      pluginId: 'indexed-search'
+      pluginId: 'indexed-search',
+      pluginNoticeComponent
     });
     const cachedRead = vault.cachedRead.bind(vault);
     const read = vi.spyOn(vault, 'cachedRead').mockImplementation(async (f) => {
