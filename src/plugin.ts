@@ -1,7 +1,6 @@
 import type { PluginApiDeclaration } from '@mnaoumov/obsidian-lib/plugin/plugin-api';
 import type { ObsidianSearchQuery } from '@obsidian-typings/obsidian-public-latest';
 
-import { OpenBugReportCommandHandler } from '@mnaoumov/obsidian-lib/command-handlers/open-bug-report-command-handler';
 import { OpenDemoVaultCommandHandler } from '@mnaoumov/obsidian-lib/command-handlers/open-demo-vault-command-handler';
 import { PluginSettingsTabComponent } from '@mnaoumov/obsidian-lib/components/plugin-settings-tab-component';
 import { PluginDataHandler } from '@mnaoumov/obsidian-lib/data-handler';
@@ -37,6 +36,10 @@ export class Plugin extends PluginBase {
   private indexedSearchApi: IndexedSearchApiImpl | null = null;
   private searchQueryConstructor: null | ReturnType<typeof getObsidianSearchQueryConstructor> = null;
   private trigramIndexComponentValue: null | TrigramIndexComponent = null;
+
+  protected override getGitHubRepo(): string {
+    return 'mnaoumov/obsidian-indexed-search';
+  }
 
   /**
    * Declares the API for the base to publish, once `onloadImpl` has built it.
@@ -93,6 +96,7 @@ export class Plugin extends PluginBase {
 
     this.addChild(
       new PluginSettingsTabComponent({
+        commandHandlerComponent: this.commandHandlerComponent,
         gitHubRepo: 'mnaoumov/obsidian-indexed-search',
         plugin: this,
         pluginSettingsTab: new PluginSettingsTab({
@@ -107,11 +111,6 @@ export class Plugin extends PluginBase {
     // A new window. It is not registered automatically -- a demo vault without this command can only be
     // Reached by downloading the asset by hand. It hides itself on mobile, so no platform guard is needed.
     await this.commandHandlerComponent.registerCommandHandlers(() => [
-      new OpenBugReportCommandHandler({
-        app: this.app,
-        gitHubRepo: 'mnaoumov/obsidian-indexed-search',
-        pluginId: this.manifest.id
-      }),
       new OpenDemoVaultCommandHandler({
         app: this.app,
         pluginId: this.manifest.id,
