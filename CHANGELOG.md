@@ -2,7 +2,7 @@
 
 ## 1.4.0
 
-This release has 2 new features, 2 fixes and 6 documentation changes. 11 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+This release has 2 new features and 2 fixes. It needs Obsidian 1.16.2 or later.
 
 ### New
 
@@ -16,12 +16,7 @@ This release has 2 new features, 2 fixes and 6 documentation changes. 11 mainten
 
 ### Documentation
 
-- add .env.example with every key of .env
 - **demo-vault:** open the documentation site on what the plugin does
-- **agents:** drop the lifted `dprint` hold
-- **changelog:** link issue references
-- say how to float one package while the `obsidian-lib` peer conflict stands
-- say how to cut a release and why `obsidian-lib` is held at 13
 
 ## 1.3.1
 
