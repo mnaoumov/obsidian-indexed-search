@@ -1,5 +1,28 @@
 # CHANGELOG
 
+## 1.4.0
+
+This release has 2 new features, 2 fixes and 6 documentation changes. 11 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+
+### New
+
+- **notice:** say that the index waits for Obsidian indexing to finish
+- **commands:** add `Request a feature` and `Start a discussion`
+
+### Fixed
+
+- **settings:** never save the defaults over settings that could not be read
+- **manifest:** give manifest.json and the README one description
+
+### Documentation
+
+- add .env.example with every key of .env
+- **demo-vault:** open the documentation site on what the plugin does
+- **agents:** drop the lifted `dprint` hold
+- **changelog:** link issue references
+- say how to float one package while the `obsidian-lib` peer conflict stands
+- say how to cut a release and why `obsidian-lib` is held at 13
+
 ## 1.3.1
 
 This release has 1 fix and 1 documentation change. 4 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
