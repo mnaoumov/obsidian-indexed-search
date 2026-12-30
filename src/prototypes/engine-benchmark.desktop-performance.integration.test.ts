@@ -1,5 +1,3 @@
-import type { TFile } from 'obsidian';
-
 import { waitForPerformanceVaultScan } from '@mnaoumov/obsidian-dev-toolkit/test-runners/performance-vault-scan';
 import process from 'node:process';
 import {
@@ -127,7 +125,7 @@ describe('engine benchmark on the 37,000-note corpus', () => {
         api.state.setFiles(
           app.vault.getMarkdownFiles()
             .sort((left, right) => left.path.localeCompare(right.path))
-            .map((file: TFile) => ({ mtime: file.stat.mtime, path: file.path, size: file.stat.size }))
+            .map((file) => ({ mtime: file.stat.mtime, path: file.path, size: file.stat.size }))
         );
       },
       input: { pluginId: PLUGIN_ID },

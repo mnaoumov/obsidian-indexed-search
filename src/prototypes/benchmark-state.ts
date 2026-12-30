@@ -143,7 +143,7 @@ export class BenchmarkState {
   public startJob(name: string, run: () => Promise<unknown>): void {
     this.jobs.set(name, { isDone: false });
     run()
-      .then((result: unknown) => {
+      .then((result) => {
         this.jobs.set(name, { isDone: true, result });
       })
       .catch((error: unknown) => {
