@@ -1,0 +1,10 @@
+# The documentation site, the demo vault, the screenshots and the film
+
+## The documentation site
+
+- **`https://mnaoumov.dev/obsidian-indexed-search/` is the demo vault, built by `npm run docs:build`** (`@mnaoumov/obsidian-dev-toolkit`'s `buildPluginDocsSite`, configured in `scripts/docs-site-config.ts`). `00 Start.md` is the index and every other root note a guide page, so the README's `More:` and Documentation links point at `guides/<slug>/`, the slug being the note name without its number (`core-search-narrowed`, `settings`, `for-plugin-developers`). Rename a note and those links break.
+- **`.github/workflows/build-pages.yml` deploys it** on a published release and on a manual dispatch from `main` (`gh workflow run build-pages.yml --ref main`). Pages takes its source from `GitHub Actions`. The build owns `docs/src/content/docs/index.md`, `guides/`, `vault/`, `docs/public/vault-files/` and `docs/public/og/`, all gitignored.
+
+## The demo vault and the captures
+
+**Built: the demo vault, the README and the store screenshots.** `01 Core Search, narrowed` runs queries in the Search pane on `Materials/01 Core Search/`, `02 Settings` switches narrowing, `03 For plugin developers` calls the API. The demo-vault coverage suite checks every `PluginSettings` field is documented. `npm run capture:screenshots` writes three desktop and three mobile frames to `images/screenshots/`: a narrowed search, a regex and `OR` query, and the settings tab. The Android leg runs on the `obsidian_screenshots` AVD (900x1600). `npm run capture:films` records the README's hero film, `src/captures/search-narrowed.desktop-capture.integration.test.ts`, from the same staging closures (`src/test-helpers/screenshot-stages.test.helper.ts`), and encodes it into `images/films/search-narrowed.{gif,mp4,png}`; the README follows the four-audience shape (fold, Quick start, Feature tour with `More:` links to the site, Documentation). The frame queries use words no other note holds (`lantern light`, `/light(house|ship)/ OR thyme`), because a demo note's button code is text a vault-wide query matches too.
