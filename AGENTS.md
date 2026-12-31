@@ -91,8 +91,8 @@ Obsidian's word class and the performance-vault generator come from `@mnaoumov/o
 The reasons and the measurements are in the topic file each rule links.
 
 1. A posting record is written before the record that names it, and the file records last, so a kill at any write loses no result ([trigram-index.md](docs/agents/trigram-index.md)).
-2. A change of what a stored record means raises the schema version ([trigram-index.md](docs/agents/trigram-index.md)).
-3. The build and every walk of the vault give the main thread back: no task over 200 ms ([trigram-index.md](docs/agents/trigram-index.md)).
-4. A note whose stats changed, or a file the index does not vouch for, is always a candidate ([narrowing.md](docs/agents/narrowing.md)).
+2. A change of what a stored record means raises the schema version, so an older index is rebuilt once instead of read wrongly ([trigram-index.md](docs/agents/trigram-index.md); versions 2 and 3 are in [cjk-short-grams.md](docs/agents/cjk-short-grams.md) and [performance-suite.md](docs/agents/performance-suite.md)).
+3. The build and the rebuild of a segment give the main thread back: no task over 200 ms ([trigram-index.md](docs/agents/trigram-index.md)).
+4. A note whose stats changed, or a note or canvas the index does not vouch for, is always a candidate ([narrowing.md](docs/agents/narrowing.md)).
 5. No patch of core Search is held across an `await` ([core-search.md](docs/agents/core-search.md)).
 6. Speed is compared with core on the same query after a reset query, because core answers a repeated one from its last matches ([performance-suite.md](docs/agents/performance-suite.md)).
