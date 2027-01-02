@@ -10,7 +10,7 @@ Everything a consumer needs is declared in the plugin's repo-root `api.d.ts`, wh
 
 The three notes in [Materials/03 Search API](<./Materials/03 Search API/Harbour walk.md>) plant a few words. Ask for the notes that mention the lantern but not quillwort:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search "lantern -quillwort"
 ---
@@ -25,7 +25,7 @@ The notice names [Meadow walk](<./Materials/03 Search API/Meadow walk.md>), the 
 
 By default a query ignores case, as the pane does. Pass `{ isCaseSensitive: true }` for the pane's **Match case** toggle; `match-case:` and `ignore-case:` in the query override it, as they do there.
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search "QUILLWORT", matching case
 ---
@@ -38,7 +38,7 @@ Only [Quillwort survey](<./Materials/03 Search API/Quillwort survey.md>) matches
 
 Operators work the same way. This one asks for open tasks that mention quillwort:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search "task-todo:quillwort"
 ---
