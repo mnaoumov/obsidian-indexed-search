@@ -15,7 +15,7 @@ Find them in Obsidian under **Settings → Community plugins → `Indexed Search
 
 Turn narrowing off without leaving this note. The change applies to the next search, with no reload.
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Turn shouldNarrowSearch off
 ---
@@ -26,7 +26,7 @@ Manual equivalent: turn off **Narrow core Search** in the settings tab.
 
 Search now, and core Search reads every note:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search for "lantern" with narrowing off
 ---
@@ -37,7 +37,7 @@ Manual equivalent: type the same query into the Search pane (`Ctrl+Shift+F` / `C
 
 The results are the same as with narrowing on. When you are done, turn it back on:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Turn shouldNarrowSearch back on
 ---
@@ -50,7 +50,7 @@ Manual equivalent: turn **Narrow core Search** back on.
 
 [Garden sketch](<./Materials/02 Settings/Garden sketch.md>) is an `Excalidraw` drawing, and its compressed drawing data happens to spell `cab`, a word its text never says. You do not need `Excalidraw` installed to try this. Search for it with the setting off, as it is by default:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search for "cab" with drawing data searched
 ---
@@ -61,7 +61,7 @@ Manual equivalent: type the same query into the Search pane.
 
 Core Search lists the drawing, because it matches `cab` inside the base64 under its `Drawing` heading. Now turn the setting on:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Turn shouldIgnoreExcalidrawDrawings on
 ---
@@ -72,7 +72,7 @@ Manual equivalent: turn on **Ignore `Excalidraw` drawing data** in the settings 
 
 Search again, and the drawing is gone from the results:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search for "cab" with drawing data ignored
 ---
@@ -81,7 +81,7 @@ require('/demoSetup.ts').searchInPane(app, 'path:"Materials/02 Settings" cab');
 
 A word from the drawing's text, such as `shed`, still finds it, because `Excalidraw` repeats that text under `Text Elements`. When you are done, turn the setting back off:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Turn shouldIgnoreExcalidrawDrawings back off
 ---

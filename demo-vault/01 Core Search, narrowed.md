@@ -6,7 +6,7 @@ Core Search has no index: for every query it reads every note in the vault and r
 
 The plugin keeps every note's **trigrams**, its three-character sequences, in an index in IndexedDB. A note can only contain `lantern` if it contains `lan`, `ant`, `nte`, `ter` and `ern`, so the index can rule out every note missing one of them without reading it. Core Search then reads and checks only the notes left.
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search for "harbour lantern"
 ---
@@ -21,7 +21,7 @@ The pane lists [Harbour lantern](<./Materials/01 Core Search/Harbour lantern.md>
 
 Nothing about the query changes. Phrases, `OR`, `-` for negation, parentheses, regular expressions, `file:`, `path:`, `tag:`, `content:`, `match-case:` and `ignore-case:` all narrow; the index works out which notes each part can match and combines them the way the query does.
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search for (/lant(e|er)n/ OR meadow)
 ---
@@ -36,7 +36,7 @@ The parentheses matter, as they do in core Search: without them, `OR` would join
 
 A word in Chinese, Japanese or Korean is often only one or two characters, too short for a trigram. For those scripts the index also keeps every single character and every pair of adjacent characters, so a query such as `会议` (meeting) narrows too.
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search for 会议
 ---
@@ -51,7 +51,7 @@ The pane lists [Meeting minutes](<./Materials/01 Core Search/Meeting minutes.md>
 
 Some queries give the index nothing to check: a term of one or two characters outside Chinese, Japanese and Korean, a regular expression such as `/\d+/` that needs no particular three characters, a query made only of negations, properties such as `[status:done]`, and the `line:`, `block:`, `section:` and task operators. Core Search then reads every note, exactly as it does without the plugin, so such a query is as fast as before and never slower.
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Search for /\d+/
 ---
